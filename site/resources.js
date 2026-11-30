@@ -563,17 +563,16 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     { title: 'Old', value: () => '', html: (r) => glyph(r.change === 'added' ? null : r.c.old, r.key), cls: 'res-cell' },
     { title: 'New', value: () => '', html: (r) => glyph(r.change === 'removed' ? null : r.c.new, r.key), cls: 'res-cell' }]);
 
-  // What's read from several files of a build together (scan-resources.py's read_summaries): a part for each Group Policy template,
-  // PowerShell module and Settings page, by name in the build's index. rowsOf(name, old part, new part) gives the rows of one that
-  // differs.
+  // What's read from several files of a build together (scan-resources.py's read_summaries): a part for each Group Policy template and
+  // PowerShell module (and Settings page, whose search entries the site compares from Super God Mode's copy of the index instead), by
+  // name in the build's index. rowsOf(name, old part, new part) gives the rows of one that differs.
   const summaryRows = async (label, rowsOf) => {
     const ho = ia[label], hn = ib[label];
     if (!ho || !hn) return [];  // (A build whose index doesn't have it)
     const names = [...new Set([...Object.keys(ho), ...Object.keys(hn)])].filter((k) => !ho[k] || !hn[k] || !sameHash(ho[k], hn[k]));
     return (await Promise.all(names.map(async (k) => rowsOf(k, ...(await Promise.all([ho[k] && loadPart(ho[k]), hn[k] && loadPart(hn[k])])))))).flat();
   };
-  // A record's fields (a policy, a task, a Settings search entry): one per line, a field holding fields (a task's settings) as one
-  // field each, by path
+  // A record's fields (a policy, a task): one per line, a field holding fields (a task's settings) as one field each, by path
   const recordFields = (rec) => {
     const out = {};
     for (const [k, v] of Object.entries(rec || {})) {
