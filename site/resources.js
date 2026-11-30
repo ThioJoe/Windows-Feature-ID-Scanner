@@ -771,6 +771,9 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     : '<p class="muted">What was read from it is the same in both builds.</p>');
   // What was read together, for a template or module: the two builds' parts of it (label: groupPolicy, powershell, settingsSearch)
   const summaryParts = (label, name) => Promise.all([ia, ib].map((ix) => ((ix[label] || {})[name] ? loadPart(ix[label][name]) : null)));
+  const SEARCH_FIELDS = { description: 'Text', keywords: 'Keywords', otherKeywords: 'Other keywords', include: 'Shown with feature', exclude: 'Hidden with feature',
+    page: 'Page', paths: 'Path in Settings', idPaths: 'Path (IDs)', pages: 'ms-settings: pages', pageId: 'Page ID', groupId: 'Group ID', settingId: 'Setting ID',
+    hostId: 'Host ID', condition: 'Condition', environment: 'Environment', deepLink: 'Deep link', icon: 'Icon', glyph: 'Glyph', font: 'Font', in: 'Only in index files' };
   const fileDetail = async (r) => {
     const e = r.new || r.old || {}, d = e.d || {}, p = r.path.toLowerCase();
     const sizes = [r.old && `old ${sizeText(r.old) || '?'}`, r.new && `new ${sizeText(r.new) || '?'}`].filter(Boolean).join(', ');
@@ -803,11 +806,25 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
       if (o && n && o.version !== n.version) rows.push([changeCell({ change: 'changed' }), '(module version)', esc(`${o.version || '?'} → ${n.version || '?'}`)]);
       body = `<p class="muted">The commands of its module (${esc((n || o || {}).name || p.split('\\')[5])}):</p>` + detailTable(['Change', 'Command', 'Kind'], rows);
     } else if (/^windows\\immersivecontrolpanel\\settings\\allsystemsettings_/.test(p)) {
-      // (The search index's three files hold the same entries, read together)
-      const rows = await summaryRows('settingsSearch', (page, o, n) => objectDiff(o && o.entries, n && n.entries).map((x) => ({ ...x, page: (n && n.title) || (o && o.title) || page })));
-      body = '<p class="muted">The entries of Settings\' search index (its three files, read together):</p>' + detailTable(['Change', 'Page', 'Entry', 'Feature'], rows.map((x) => [changeCell(x),
-        esc(x.page), `${textCell(rec(x).description || null)}<div class="muted">${breakable(x.key)}</div>`,
-        esc([rec(x).include && `with ${rec(x).include}`, rec(x).exclude && `without ${rec(x).exclude}`].filter(Boolean).join(', '))]));
+      // (The search index's three files hold the same entries, read together, by page: an entry is compared wherever its page is, the
+      // page being one of its fields, so that one moved to another page is changed rather than removed and added)
+      const ho = ia.settingsSearch || {}, hn = ib.settingsSearch || {};
+      const names = [...new Set([...Object.keys(ho), ...Object.keys(hn)])].filter((k) => !ho[k] || !hn[k] || !sameHash(ho[k], hn[k]));
+      const entries = async (map) => {
+        const out = {};
+        for (const [k, part] of await Promise.all(names.filter((k) => map[k]).map(async (k) => [k, await loadPart(map[k])]))) {
+          for (const [id, entry] of Object.entries(part.entries || {})) out[id] = { page: part.title ? `${part.title} (${k})` : k, ...entry };
+        }
+        return out;
+      };
+      const [o, n] = await Promise.all([entries(ho), entries(hn)]);
+      body = '<p class="muted">The entries of Settings\' search index (its three files, read together), with each one\'s page, its path in ' +
+        'Settings and the <code>ms-settings:</code> pages it\'s on:</p>' + detailTable(['Change', 'Entry', 'Page', 'Feature', 'What changed'], objectDiff(o, n).map((x) => {
+        const v = rec(x), path = (v.paths || v.idPaths || [])[0];
+        return [changeCell(x), `${textCell(v.description || null)}<div class="muted">${breakable(x.key)}</div>`,
+          `${esc(v.page)}${path ? `<div class="muted">${breakable(path)}</div>` : ''}${(v.pages || []).length ? `<div class="muted">${esc(v.pages.map((pg) => 'ms-settings:' + pg).join(' '))}</div>` : ''}`,
+          esc([v.include && `with ${v.include}`, v.exclude && `without ${v.exclude}`].filter(Boolean).join(', ')), esc(changedFields(x, SEARCH_FIELDS).join(', '))];
+      }));
     } else if ((e.info || {}).releaseType || ((r.old || {}).info || {}).releaseType) {
       body = detailTable(['', 'Old', 'New'], [['Release type', textCell(((r.old || {}).info || {}).releaseType || null), textCell(((r.new || {}).info || {}).releaseType || null)]]);
     }

@@ -2069,6 +2069,14 @@ def settings_search(files, strings_of_map):
                 nodes = ' > '.join(n.text.strip() for n in path.iterfind('Node') if n.text)
                 if nodes and nodes not in rec.setdefault('paths', []):
                     rec['paths'].append(nodes)
+                # (The older form, which the builds before 26100.9725 have alone: a path of the page's, group's and setting's IDs, with
+                # the ms-settings: pages it's on)
+                ids = ' > '.join(child_text(path, tag) for tag in ('PageID', 'GroupID', 'SettingID') if child_text(path, tag))
+                if ids and ids not in rec.setdefault('idPaths', []):
+                    rec['idPaths'].append(ids)
+                for page in (child_text(path, 'PolicyIds') or '').split(';'):
+                    if page.strip() and page.strip() not in rec.setdefault('pages', []):
+                        rec['pages'].append(page.strip())
             for tag, name in (('PageID', 'pageId'), ('GroupID', 'groupId'), ('SettingID', 'settingId'), ('HostID', 'hostId'), ('Condition', 'condition'),
                               ('SettingsEnvironmentID', 'environment')):
                 if child_text(sc, 'SettingIdentity/' + tag):
@@ -2092,7 +2100,7 @@ def settings_search(files, strings_of_map):
             del rec['in']  # (In all the files: said only of those that aren't)
         if 'pages' in rec:
             rec['pages'].sort(key=str.lower)
-        first = rec['paths'][0].split(' > ') if rec.get('paths') else []
+        first = (rec.get('paths') or rec.get('idPaths') or [''])[0].split(' > ') if rec.get('paths') or rec.get('idPaths') else []
         page = first[0] if first else rec.get('pageId') or rec.get('hostId') or '(none)'
         pages[page]['entries'][str(entry_id)] = rec
         if len(first) == 1 and rec.get('description') and 'title' not in pages[page]:
