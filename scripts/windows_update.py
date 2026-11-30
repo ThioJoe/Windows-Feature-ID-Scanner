@@ -29,6 +29,7 @@ import argparse
 import base64
 import hashlib
 import html
+import http.client
 import json
 import os
 import re
@@ -272,7 +273,7 @@ def metadata_cab(client, update):
             if hashlib.sha256(data).hexdigest() == meta['sha256']:
                 break
             problem = "it doesn't match its SHA-256"
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:  # (IncompleteRead: the connection closed before the whole file came)
             problem = str(e)
         data = None
         log(f"downloading {meta['name']} failed ({problem}); trying again")
@@ -476,7 +477,9 @@ def with_links(client, update, files):
 
 def download(client, update, files, folder):
     """Downloads the files into folder, each checked against its SHA-256. A file that's there already and matches is kept. Links are
-    asked for again when a download fails, since they expire."""
+    asked for again when a download fails, since they expire. A download that ends before the whole file has come (a server can close
+    the connection early, which urllib doesn't count as an error) is resumed from where it stopped, and a download that fails waits
+    longer each time before it's tried again: Windows Update's servers have sent a file short several times in a row."""
     os.makedirs(folder, exist_ok=True)
     links = {}
     for f in sorted(files, key=lambda f: f['size']):  # Smallest first: their links expire soonest
@@ -484,7 +487,9 @@ def download(client, update, files, folder):
         if os.path.exists(path) and os.path.getsize(path) == f['size'] and sha256_of(path) == f['sha256']:
             log(f"{f['name']}: already downloaded")
             continue
-        for attempt in range(5):
+        for attempt in range(8):
+            if attempt:
+                time.sleep(10 * attempt)
             if attempt or link_expiry(links.get(f['sha1'])) < time.time() + 60:
                 links = {g['sha1']: g['url'] for g in with_links(client, update, files)}
             url = links[f['sha1']]
@@ -496,19 +501,23 @@ def download(client, update, files, folder):
             req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, **({'Range': 'bytes=%d-' % done} if done else {})})
             try:
                 with urllib.request.urlopen(req, timeout=120) as r, open(path, 'ab' if done and r.status == 206 else 'wb') as out:
+                    answer = f"HTTP {r.status}, Content-Length {r.headers.get('Content-Length')}"
                     while True:
                         chunk = r.read(1 << 20)
                         if not chunk:
                             break
                         out.write(chunk)
-            except (urllib.error.URLError, OSError) as e:
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
                 log(f"the download stopped ({e}); trying again")
-                time.sleep(10)
                 continue
-            if os.path.getsize(path) == f['size'] and sha256_of(path) == f['sha256']:
+            size = os.path.getsize(path)
+            if size == f['size'] and sha256_of(path) == f['sha256']:
                 break
-            log(f"{f['name']} doesn't match its SHA-256; downloading it again")
-            os.remove(path)
+            if size < f['size']:
+                log(f"the download of {f['name']} ended at byte {size:,} ({answer}); resuming it")
+            else:
+                log(f"{f['name']} doesn't match its SHA-256 ({answer}, {size:,} bytes); downloading it again")
+                os.remove(path)
         else:
             raise RuntimeError(f"couldn't download {f['name']}")
 
