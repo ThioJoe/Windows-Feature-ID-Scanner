@@ -72,10 +72,14 @@ const lightImage = (kind, hash) => Boolean(imageInfo.light[kind] && imageInfo.li
 
 // What a file is matched across builds by: its path in lower case (Windows doesn't tell paths apart by case), without what changes in
 // folder names when what's in them is updated: the hash a driver package's folder in the driver store is named with
-// (ntprint.inf_amd64_6fe9a2a3d1e1d2f8), and the version the Windows Security platform's and the servicing stack's folders are named with
-const fileKey = (path) => path.toLowerCase()
+// (ntprint.inf_amd64_6fe9a2a3d1e1d2f8), and the version the Windows Security platform's and the servicing stack's folders are named with;
+// and without the part of a user's SID that each installation makes at random, which the user's scheduled tasks are named with
+// (OneDrive Reporting Task-S-1-5-21-3232315755-792266115-1101815571-1000), and the ID Edge's updater names its tasks with
+const userSid = (s) => s.replace(/(s-1-5-21)-\d+-\d+-\d+(?=-\d+)/gi, '$1-*');
+const fileKey = (path) => userSid(path.toLowerCase()
+  .replace(/^(windows\\system32\\tasks\\microsoftedgeupdatetaskmachine(?:core|ua))\{[0-9a-f-]+\}$/, '$1')
   .replace(/^(windows\\system32\\driverstore\\filerepository\\[^\\]+?)_[0-9a-f]{16}(?=\\|\.ini$)/, '$1')
-  .replace(/^(windows\\system32\\securityhealth|windows\\servicing\\version)\\\d+\.\d+\.\d+\.\d+[^\\]*(?=\\)/, '$1\\*');
+  .replace(/^(windows\\system32\\securityhealth|windows\\servicing\\version)\\\d+\.\d+\.\d+\.\d+[^\\]*(?=\\)/, '$1\\*'));
 // (The whole path where another path has the same key already: two versions of a driver package)
 const setByFileKey = (map, path, value) => { const k = fileKey(path); map.set(map.has(k) ? path.toLowerCase() : k, value); };
 
@@ -270,8 +274,10 @@ function fileGroup(path) {
   return 'Shell UI files';
 }
 
-// Folders of apps that update themselves (Edge, Copilot, the Store's apps): what they hold depends on when the build's VM ran, not on the build
-const SELF_UPDATING = ['program files (x86)\\microsoft\\edge', 'program files (x86)\\microsoft\\copilot\\', 'program files (x86)\\microsoft\\temp\\', 'program files\\windowsapps\\'];
+// Folders of apps that update themselves (Edge, Copilot, the Store's apps), and Windows' temporary folder (SystemTemp, whose folders are
+// named at random): what they hold depends on when the build's VM ran, not on the build
+const SELF_UPDATING = ['program files (x86)\\microsoft\\edge', 'program files (x86)\\microsoft\\copilot\\', 'program files (x86)\\microsoft\\temp\\', 'program files\\windowsapps\\',
+  'windows\\systemtemp\\'];
 const selfUpdating = (key) => SELF_UPDATING.some((s) => key.startsWith(s));
 // Windows\SystemApps\Shared\<name>\<hash>\: copies of the system apps' files, in folders named with a hash that changes when the file does.
 // Compared by path, a changed file there would be listed as removed and added again, so a copy is left out where the same build has the
@@ -313,12 +319,12 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const copyA = sharedCopies([...fa].map(([k, f]) => [k, f.hash])), copyB = sharedCopies([...fb].map(([k, f]) => [k, f.hash]));
   const changes = [];
   for (const [k, n] of fb) {
-    if (copyB(k, n.hash)) continue;
+    if (copyB(k, n.hash) || selfUpdating(k)) continue;
     const o = fa.get(k);
     if (!o) changes.push({ path: n.path, change: 'added', old: null, new: ib.entries[n.hash] });
     else if (!sameHash(o.hash, n.hash)) changes.push({ path: n.path, change: 'changed', old: ia.entries[o.hash], new: ib.entries[n.hash] });
   }
-  for (const [k, o] of fa) if (!fb.has(k) && !copyA(k, o.hash)) changes.push({ path: o.path, change: 'removed', old: ia.entries[o.hash], new: null });
+  for (const [k, o] of fa) if (!fb.has(k) && !copyA(k, o.hash) && !selfUpdating(k)) changes.push({ path: o.path, change: 'removed', old: ia.entries[o.hash], new: null });
   const partOf = (entry, part) => (entry && entry.d && entry.d[part]) || null;
   const partChanged = (c, part) => partOf(c.old, part) !== partOf(c.new, part);
   const loadBoth = (c, part) => Promise.all([partOf(c.old, part), partOf(c.new, part)].map((h) => (h ? loadPart(h) : null)));
@@ -458,7 +464,8 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const dialogText = (d) => (d ? [d.title, ...(d.controls || []).map((x) => x[2]).filter((t) => t && !t.startsWith('#'))].filter(Boolean).join(' · ') : null);
   const textRows = Promise.all(changes.filter((c) => ['strings', 'messages', 'dialogs', 'menus'].some((p) => partChanged(c, p))).map(async (c) => {
     const rows = [];
-    const stringKind = (c.new || c.old).kind === 'pri' ? '.pri string' : 'String';
+    const ext = (c.path.match(/\.(json|resjson|resw)$/i) || [])[1];
+    const stringKind = (c.new || c.old).kind === 'pri' ? '.pri string' : ext ? `.${ext.toLowerCase()} string` : 'String';
     for (const [part, kind] of [['strings', stringKind], ['messages', 'Message']]) {
       if (!partChanged(c, part)) continue;
       const [o, n] = await loadBoth(c, part);
@@ -484,7 +491,7 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     { title: 'Old', value: (r) => r.old, html: (r) => textCell(r.old), cls: 'sgm' },
     { title: 'New', value: (r) => r.new, html: (r) => textCell(r.new), cls: 'sgm' }]);
 
-  // Compiled XAML pages (.xbf) in .pri files, with the strings their string tables gained and lost: the names of their elements,
+  // Compiled XAML pages (.xbf), in .pri files and on their own, with the strings their string tables gained and lost: the names of their elements,
   // properties and resources, x:Uid and x:Name values, and literal text. Each is [hash, hash of the XAML it was compiled from (from its
   // header), strings]. A changed page whose XAML is the same was only compiled again, and is left out.
   const recompiled = [];
@@ -504,7 +511,7 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const stringsCell = (r) => [[r.gained, 'added', '+'], [r.lost, 'removed', '−']].filter(([list]) => list.length)
     .map(([list, cls, sign]) => `<div><span class="res-sign ${cls}">${sign}</span> <span class="res-text">${esc(list.join(' · '))}</span></div>`).join('') ||
     '<span class="muted">(the same strings)</span>';
-  await sub('xaml', 'XAML pages in .pri files', xamlRows, [changeColumn,
+  await sub('xaml', 'XAML pages', xamlRows, [changeColumn,
     { title: 'File', value: (r) => fileName(r.path), html: fileCell, cls: 'name' },
     { title: 'Page', value: (r) => r.key, html: (r) => breakable(r.key), cls: 'id wrap' },
     { title: 'Strings gained (+) and lost (−)', value: (r) => [...r.gained, ...r.lost].join('\n'), html: stringsCell, cls: 'sgm' }], undefined,
@@ -562,26 +569,255 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     { title: 'Old', value: () => '', html: (r) => glyph(r.change === 'added' ? null : r.c.old, r.key), cls: 'res-cell' },
     { title: 'New', value: () => '', html: (r) => glyph(r.change === 'removed' ? null : r.c.new, r.key), cls: 'res-cell' }]);
 
-  // Whole files: shell UI files, wallpapers, Group Policy templates, setup, PowerShell modules, packages, tasks, sounds, themes, cursors
-  const fileLink = (entry, label) => (entry && entry.file ? `<a href="${esc(ASSETS + entry.file)}" target="_blank" rel="noopener">${label}</a>` : '');
-  const filePreview = (entry) => {
-    if (!entry) return '<span class="muted">(none)</span>';
-    if (entry.kind === 'image' && entry.file) return imgHtml(ASSETS + entry.file, entry.size ? `${entry.size[0]}×${entry.size[1]}` : '', 64);
-    return fileLink(entry, entry.lottie ? 'animation (Lottie)' : 'file');
+  // What's read from several files of a build together (scan-resources.py's read_summaries): a part for each Group Policy template and
+  // PowerShell module (and Settings page, whose search entries the site compares from Super God Mode's copy of the index instead), by
+  // name in the build's index. rowsOf(name, old part, new part) gives the rows of one that differs.
+  const summaryRows = async (label, rowsOf) => {
+    const ho = ia[label], hn = ib[label];
+    if (!ho || !hn) return [];  // (A build whose index doesn't have it)
+    const names = [...new Set([...Object.keys(ho), ...Object.keys(hn)])].filter((k) => !ho[k] || !hn[k] || !sameHash(ho[k], hn[k]));
+    return (await Promise.all(names.map(async (k) => rowsOf(k, ...(await Promise.all([ho[k] && loadPart(ho[k]), hn[k] && loadPart(hn[k])])))))).flat();
   };
-  const wholeRows = changes.filter((c) => ['image', 'file', 'ico', 'cursor', 'ani'].includes((c.new || c.old || {}).kind))
-    .map((c) => ({ ...c, group: fileGroup(c.path) })).filter((r) => matchesQ(r.path, r.group));
-  // The files a .pri file holds besides its strings, images and XAML pages (sounds, scripts, web pages), each [hash, size, path]
+  // A record's fields (a policy, a task): one per line, a field holding fields (a task's settings) as one field each, by path
+  const recordFields = (rec) => {
+    const out = {};
+    for (const [k, v] of Object.entries(rec || {})) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) for (const [k2, v2] of Object.entries(v)) out[`${k}/${k2}`] = v2;
+      else out[k] = v;
+    }
+    return out;
+  };
+  const fieldText = (v) => (v === undefined || v === null ? null : Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? Object.entries(x).map(([k, y]) => `${k}=${y}`).join(', ') : String(x))).join('\n') : String(v));
+  // A field's label (one in a field holding fields: "Setting: ExecutionTimeLimit")
+  const fieldLabel = (labels, k) => labels[k] || (k.includes('/') && labels[k.split('/')[0]] ? `${labels[k.split('/')[0]]}: ${k.slice(k.indexOf('/') + 1)}` : k);
+  // The fields of a changed record that differ, by their labels
+  const changedFields = (r, labels = {}) => {
+    if (r.change !== 'changed') return [];
+    const o = recordFields(r.old), n = recordFields(r.new);
+    return [...new Set([...Object.keys(o), ...Object.keys(n)])].filter((k) => JSON.stringify(o[k]) !== JSON.stringify(n[k])).map((k) => fieldLabel(labels, k));
+  };
+  const changedColumn = (labels) => ({ title: 'What changed', value: (r) => changedFields(r, labels).join(', '), cls: 'mods' });
+  // A record's details: for a changed one the fields that differ, old and new; for an added or removed one all of them
+  const fieldsDetail = (labels = {}, format = {}) => async (r) => {
+    const o = recordFields(r.old), n = recordFields(r.new);
+    const keys = [...new Set([...Object.keys(n), ...Object.keys(o)])].filter((k) => r.change !== 'changed' || JSON.stringify(o[k]) !== JSON.stringify(n[k]));
+    const cell = (k, v) => (format[k] && v !== undefined && v !== null ? format[k](v) : textCell(fieldText(v)));
+    const rows = keys.map((k) => `<tr><th>${esc(fieldLabel(labels, k))}</th>` +
+      (r.change === 'changed' ? `<td>${cell(k, o[k])}</td><td>${cell(k, n[k])}</td>` : `<td>${cell(k, r.change === 'added' ? n[k] : o[k])}</td>`) + '</tr>');
+    return `<div class="res-detail"><table class="res-fields">${r.change === 'changed' ? '<tr><th></th><th>Old</th><th>New</th></tr>' : ''}${rows.join('')}</table></div>`;
+  };
+  const rec = (r) => r.new || r.old || {};
+
+  // Group Policy: the policies of the Group Policy templates (.admx), with the English text of their .adml files
+  const GP_FIELDS = { class: 'Applies to', displayName: 'Name', explainText: 'Help text', key: 'Registry key', valueName: 'Registry value', category: 'Category',
+    supportedOn: 'Supported on', values: 'Values', elements: 'Options', presentation: 'Options shown' };
+  const GP_CLASS = { Machine: 'Computer', User: 'User', Both: 'Computer and user' };
+  // A policy's registry key and value (a template can write the key with a backslash at its end)
+  const gpRegistry = (r) => [(rec(r).key || '').replace(/\\+$/, ''), rec(r).valueName].filter(Boolean).join('\\');
+  const gpRows = summaryRows('groupPolicy', (k, o, n) => objectDiff(o && o.policies, n && n.policies).map((r) => ({ ...r, template: (n || o).file })))
+    .then((rows) => rows.filter((r) => matchesQ(r.template, r.key, rec(r).displayName, rec(r).category, rec(r).key, rec(r).valueName)));
+  await sub('grouppolicy', 'Group Policy', gpRows, [changeColumn,
+    { title: 'Template', value: (r) => r.template, cls: 'name' },
+    { title: 'Policy', value: (r) => rec(r).displayName || r.key, html: (r) => `${esc(rec(r).displayName || r.key)}<div class="muted">${esc(r.key)}</div>`, cls: 'sgm' },
+    { title: 'Category', value: (r) => rec(r).category, cls: 'sgm' },
+    { title: 'Applies to', value: (r) => GP_CLASS[rec(r).class] || rec(r).class, cls: 'mods' },
+    { title: 'Registry', value: gpRegistry, html: (r) => `<span class="res-path">${breakable(gpRegistry(r))}</span>`, cls: 'sgm' },
+    changedColumn(GP_FIELDS)], fieldsDetail(GP_FIELDS));
+
+  // PowerShell modules' commands (from each module manifest's lists, or its CDXML files and script modules), and their versions
+  const psRows = summaryRows('powershell', (k, o, n) => {
+    const module = (n || o).name;
+    const rows = objectDiff(o && o.commands, n && n.commands).map((r) => ({ change: r.change, module, name: r.key, kind: r.new || r.old }));
+    if (o && n && o.version !== n.version) rows.push({ change: 'changed', module, name: '(module version)', kind: `${o.version || '?'} → ${n.version || '?'}` });
+    return rows;
+  }).then((rows) => rows.filter((r) => matchesQ(r.module, r.name)));
+  await sub('powershell', 'PowerShell commands', psRows, [changeColumn,
+    { title: 'Module', value: (r) => r.module, cls: 'name' },
+    { title: 'Command', value: (r) => r.name, cls: 'name wide' },
+    { title: 'Kind', value: (r) => r.kind, cls: 'mods' }], undefined,
+  () => 'Of a module whose cmdlets are in a .NET assembly, only the cmdlets its manifest names are listed.');
+
+  // Scheduled tasks: what each runs, when, and as whom
+  const TASK_FIELDS = { uri: 'Task', runs: 'Runs', runsAs: 'Runs as', actions: 'Actions', description: 'Description', author: 'Author', disabled: 'Disabled',
+    triggers: 'Triggers', securityDescriptor: 'Security descriptor', version: 'Version', source: 'Source', documentation: 'Documentation', settings: 'Setting' };
+  // A task as compared: Windows Security's platform updates move its tasks' program into a folder of the new platform's version, so it
+  // depends on when the build's VM ran; a task's name (URI) is the same in any letter case; and a user's task has the user's SID, part of
+  // which each installation makes at random
+  const taskForCompare = (t) => JSON.stringify(t, (k, v) => (typeof v !== 'string' ? v : userSid(k === 'uri' ? v.toLowerCase()
+    : v.replace(/C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\[^\\]+\\|C:\\Program Files\\Windows Defender\\/gi, '<Windows Defender>\\'))));
+  const taskRows = Promise.all(changes.filter((c) => partChanged(c, 'task')).map(async (c) => {
+    const [o, n] = await loadBoth(c, 'task');
+    if (o && n && taskForCompare(o) === taskForCompare(n)) return [];
+    return [{ change: o && n ? 'changed' : n ? 'added' : 'removed', path: c.path, key: (n || o).uri || c.path, old: o, new: n }];
+  })).then((x) => x.flat().filter((r) => matchesQ(r.key, ...(rec(r).runs || []), ...(rec(r).actions || []), rec(r).runsAs)));
+  await sub('tasks', 'Scheduled tasks', taskRows, [changeColumn,
+    { title: 'Task', value: (r) => r.key, html: (r) => `<span class="res-path">${breakable(r.key)}</span>${rec(r).disabled ? ' <span class="muted">(disabled)</span>' : ''}`, cls: 'sgm' },
+    { title: 'Runs', value: (r) => (rec(r).runs || []).join('; '), html: (r) => textCell((rec(r).runs || []).join('\n') || 'Only when started (no triggers)'), cls: 'sgm' },
+    { title: 'Runs as', value: (r) => rec(r).runsAs, cls: 'mods' },
+    { title: 'Action', value: (r) => (rec(r).actions || []).join('; '), html: (r) => textCell((rec(r).actions || []).join('\n')), cls: 'sgm' },
+    changedColumn(TASK_FIELDS)], fieldsDetail(TASK_FIELDS));
+
+  // App packages' manifests (AppxManifest.xml) of the system apps: their identity, apps, capabilities, extensions and dependencies.
+  // manifestChanges: what differs between two versions of a manifest (its 'manifest' parts), as rows of kind and name
+  const manifestChanges = (o, n) => {
+    if (!o || !n) return [{ change: n ? 'added' : 'removed', kind: 'Package', name: [((n || o).identity || {}).Name, ((n || o).identity || {}).Version].filter(Boolean).join(' ') }];
+    const rows = [];
+    for (const [field, kind] of [['capabilities', 'Capability'], ['extensions', 'Extension'], ['apps', 'App'], ['dependencies', 'Dependency']]) {
+      rows.push(...listDiff(o[field], n[field]).map((x) => ({ change: x.change, kind, name: x.key })));
+    }
+    for (const field of ['identity', 'displayName', 'publisherDisplayName', 'description']) {
+      const fo = recordFields({ [field]: o[field] }), fn = recordFields({ [field]: n[field] });
+      for (const k of new Set([...Object.keys(fo), ...Object.keys(fn)])) {
+        if (JSON.stringify(fo[k]) !== JSON.stringify(fn[k])) rows.push({ change: 'changed', kind: k.replace(/^identity\//, ''), name: `${fo[k] ?? '(none)'} → ${fn[k] ?? '(none)'}` });
+      }
+    }
+    return rows;
+  };
+  const manifestRows = Promise.all(changes.filter((c) => partChanged(c, 'manifest')).map(async (c) => {
+    const [o, n] = await loadBoth(c, 'manifest');
+    const pkg = fileName(c.path.replace(/\\appxmanifest\.xml$/i, '').replace(/_[a-z0-9]{13}$/i, ''));
+    return manifestChanges(o, n).map((x) => ({ ...x, pkg, path: c.path }));
+  })).then((x) => x.flat().filter((r) => matchesQ(r.pkg, r.kind, r.name)));
+  await sub('manifests', 'App packages', manifestRows, [changeColumn,
+    { title: 'Package', value: (r) => r.pkg, html: (r) => `<span title="${esc(r.path)}">${esc(r.pkg)}</span>`, cls: 'name' },
+    { title: 'Kind', value: (r) => r.kind, cls: 'mods' },
+    { title: 'Name', value: (r) => r.name, html: (r) => `<span class="res-path">${breakable(r.name)}</span>`, cls: 'sgm' }]);
+
+  // Themes (.theme files): their settings
+  const themeRows = Promise.all(changes.filter((c) => partChanged(c, 'theme')).map(async (c) => {
+    const [o, n] = await loadBoth(c, 'theme');
+    return objectDiff(o, n).map((r) => ({ ...r, path: c.path }));
+  })).then((x) => x.flat().filter((r) => matchesQ(r.path, r.key, r.old, r.new)));
+  await sub('themes', 'Themes', themeRows, [changeColumn,
+    { title: 'Theme', value: (r) => fileName(r.path), html: fileCell, cls: 'name' },
+    { title: 'Setting', value: (r) => r.key, html: (r) => breakable(r.key), cls: 'id wrap' },
+    { title: 'Old', value: (r) => r.old, html: (r) => textCell(r.old), cls: 'sgm' },
+    { title: 'New', value: (r) => r.new, html: (r) => textCell(r.new), cls: 'sgm' }]);
+
+  // Files other than executables, in three subsections: images (the shell's, wallpapers, icon and cursor files) and sounds, videos and
+  // Lottie animations, which are stored, shown and played old and new; and the other files, which aren't stored: each with its size and,
+  // in its details, what was read from it (a task's definition, a template's policies, a module's commands, ...)
+  const fileLink = (entry, label) => (entry && entry.file ? `<a href="${esc(ASSETS + entry.file)}" target="_blank" rel="noopener">${label}</a>` : '');
+  const MEDIA = { wav: 'audio', mp3: 'audio', webm: 'video', mp4: 'video', mkv: 'video' };
+  const sizeOf = (entry) => (entry && entry.info && entry.info.size !== undefined ? entry.info.size : null);
+  const sizeText = (entry) => (sizeOf(entry) === null ? '' : `${fmt(sizeOf(entry))} bytes`);
+  const mediaPreview = (entry) => {
+    if (!entry) return '<span class="muted">(none)</span>';
+    const size = sizeText(entry) ? `<span class="muted">${sizeText(entry)}</span>` : '';
+    const media = entry.file && MEDIA[entry.file.split('.').pop().toLowerCase()];
+    if (media) return `<${media} class="res-media" controls preload="none" src="${esc(ASSETS + entry.file)}"></${media}>${size ? '<br>' + size : ''}`;
+    return fileLink(entry, entry.lottie ? 'animation (Lottie)' : 'file') + (size ? '<br>' + size : '');
+  };
+  // Which subsection a file version goes in
+  const IMAGE_FILE = /\.(png|jpe?g|gif|bmp|svg|ico|jxr|webp)$/i;
+  const fileSort = (e) => (!e ? null : e.kind === 'image' || ['ico', 'cursor', 'ani'].includes(e.kind) || (e.file && IMAGE_FILE.test(e.file)) ? 'image' : e.file ? 'media' : 'other');
+  const sortOf = (r) => fileSort(r.new) || fileSort(r.old);
+  const wholeRows = changes.filter((c) => ['image', 'file', 'ico', 'cursor', 'ani'].includes((c.new || c.old || {}).kind)).map((c) => ({ ...c, group: fileGroup(c.path) }));
+  // The files a .pri file holds besides its strings, images and XAML pages (sounds, scripts, web pages), each [hash, size, path] (the
+  // path of one that's stored: a sound, video or Lottie animation)
   const embeddedRows = Promise.all(changes.filter((c) => partChanged(c, 'files')).map(async (c) => {
     const [o, n] = await loadBoth(c, 'files');
-    return objectDiff(o, n).map((r) => ({ change: r.change, path: `${c.path} → ${r.key}`, group: 'Files in .pri files',
-      old: r.old && { kind: 'file', file: r.old[2] }, new: r.new && { kind: 'file', file: r.new[2] } }));
-  })).then((x) => x.flat().filter((r) => matchesQ(r.path, r.group)));
-  await sub('files', 'Files', embeddedRows.then((rows) => [...wholeRows, ...rows]), [changeColumn,
+    const entry = (x) => x && { kind: 'file', file: x[2], info: { size: x[1] }, hash: x[0] };
+    return objectDiff(o, n).map((r) => ({ change: r.change, path: `${c.path} → ${r.key}`, group: 'Files in .pri files', old: entry(r.old), new: entry(r.new) }));
+  }));
+  const fileRows = embeddedRows.then((rows) => [...wholeRows, ...rows.flat()].filter((r) => matchesQ(r.path, r.group)));
+
+  // Images. An icon or cursor file's preview is its largest image (of its first frame, for an animated cursor).
+  const imageFileRows = fileRows.then((rows) => Promise.all(rows.filter((r) => sortOf(r) === 'image').map(async (r) => {
+    if (!['ico', 'cursor', 'ani'].includes((r.new || r.old).kind)) return r;
+    const [o, n] = await loadBoth(r, 'frames');
+    return { ...r, oldFrames: o, newFrames: n };
+  })));
+  const imageFileCell = (r, side) => {
+    const e = r[side];
+    if (!e) return '<span class="muted">(none)</span>';
+    if (e.kind === 'image' && e.file) return imgHtml(ASSETS + e.file, e.size ? `${e.size[0]}×${e.size[1]}` : '', 64);
+    const frames = side === 'old' ? r.oldFrames : r.newFrames;
+    if (frames && frames.length) return imagePreview(e.kind === 'ico' ? 'icons' : 'cursors', frames[0], 64);
+    return fileLink(e, 'file');
+  };
+  await sub('images', 'Images', imageFileRows, [changeColumn,
     { title: 'Kind', value: (r) => r.group, cls: 'mods' },
     { title: 'Path', value: (r) => r.path, html: (r) => `<span class="res-path">${esc(r.path)}</span>`, cls: 'sgm' },
-    { title: 'Old', value: () => '', html: (r) => filePreview(r.old), cls: 'res-cell' },
-    { title: 'New', value: () => '', html: (r) => filePreview(r.new), cls: 'res-cell' }]);
+    { title: 'Old', value: () => '', html: (r) => imageFileCell(r, 'old'), cls: 'res-cell' },
+    { title: 'New', value: () => '', html: (r) => imageFileCell(r, 'new'), cls: 'res-cell' }]);
+
+  // Sounds, videos and Lottie animations
+  await sub('media', 'Sounds and videos', fileRows.then((rows) => rows.filter((r) => sortOf(r) === 'media')), [changeColumn,
+    { title: 'Kind', value: (r) => r.group, cls: 'mods' },
+    { title: 'Path', value: (r) => r.path, html: (r) => `<span class="res-path">${esc(r.path)}</span>`, cls: 'sgm' },
+    { title: 'Old', value: () => '', html: (r) => mediaPreview(r.old), cls: 'res-cell' },
+    { title: 'New', value: () => '', html: (r) => mediaPreview(r.new), cls: 'res-cell' }]);
+
+  // The other files: what was read from each, by its kind
+  const readFrom = (r) => {
+    const e = r.new || r.old || {}, d = e.d || {}, p = r.path.toLowerCase();
+    if (d.task) return 'Scheduled task';
+    if (d.manifest) return 'App manifest';
+    if (d.theme) return 'Theme settings';
+    if (d.strings) return 'English UI text';
+    if (d.xaml) return 'XAML page';
+    if (p.startsWith('windows\\policydefinitions\\')) return 'Group Policy template';
+    if (p.startsWith('windows\\system32\\windowspowershell\\v1.0\\modules\\')) return 'PowerShell module';
+    if (/^windows\\immersivecontrolpanel\\settings\\allsystemsettings_/.test(p)) return 'Settings search index';
+    if ((e.info || {}).releaseType) return `Servicing package (${e.info.releaseType})`;
+    return '';
+  };
+  // A small table in a row's details: head, and rows of cells (HTML)
+  const detailTable = (head, rows, limit = 500) => (rows.length
+    ? `<table class="res-fields"><tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>` +
+      rows.slice(0, limit).map((cells) => `<tr>${cells.map((x) => `<td>${x}</td>`).join('')}</tr>`).join('') + '</table>' +
+      (rows.length > limit ? `<p class="muted">and ${fmt(rows.length - limit)} more</p>` : '')
+    : '<p class="muted">What was read from it is the same in both builds.</p>');
+  // What was read together, for a template or module: the two builds' parts of it (label: groupPolicy, powershell, settingsSearch)
+  const summaryParts = (label, name) => Promise.all([ia, ib].map((ix) => ((ix[label] || {})[name] ? loadPart(ix[label][name]) : null)));
+  const fileDetail = async (r) => {
+    const e = r.new || r.old || {}, d = e.d || {}, p = r.path.toLowerCase();
+    const sizes = [r.old && `old ${sizeText(r.old) || '?'}`, r.new && `new ${sizeText(r.new) || '?'}`].filter(Boolean).join(', ');
+    const head = `<p class="muted">Not stored: its size (${sizes}), its hash and what was read from it are kept.</p>`;
+    let body = '';
+    if (d.task) {
+      const [o, n] = await loadBoth(r, 'task');
+      body = o && n && taskForCompare(o) === taskForCompare(n) ? '<p class="muted">The same task in both builds.</p>'
+        : await fieldsDetail(TASK_FIELDS)({ change: r.change, old: o, new: n });
+    } else if (d.manifest) {
+      const [o, n] = await loadBoth(r, 'manifest');
+      body = detailTable(['Change', 'Kind', 'Name'], manifestChanges(o, n).map((x) => [changeCell(x), esc(x.kind), `<span class="res-path">${breakable(x.name)}</span>`]));
+    } else if (d.theme || d.strings) {
+      const [o, n] = await loadBoth(r, d.theme ? 'theme' : 'strings');
+      body = detailTable(['Change', d.theme ? 'Setting' : 'ID', 'Old', 'New'], objectDiff(o, n).map((x) => [changeCell(x), breakable(x.key), textCell(x.old), textCell(x.new)]));
+    } else if (d.xaml) {
+      const [o, n] = await loadBoth(r, 'xaml');
+      body = detailTable(['Change', 'Page', 'Strings gained (+) and lost (−)'], objectDiff(o, n).map((x) => {
+        const before = new Set(x.old ? x.old[2] : []), after = new Set(x.new ? x.new[2] : []);
+        return [changeCell(x), breakable(x.key), stringsCell({ gained: [...after].filter((t) => !before.has(t)), lost: [...before].filter((t) => !after.has(t)) })];
+      }));
+    } else if (p.startsWith('windows\\policydefinitions\\')) {
+      // (Its policies, read with the template's .admx and English .adml files together)
+      const [o, n] = await summaryParts('groupPolicy', p.split('\\').pop().replace(/\.adm[xl]$/, ''));
+      body = detailTable(['Change', 'Policy', 'What changed'], objectDiff(o && o.policies, n && n.policies).map((x) => [changeCell(x),
+        `${esc(rec(x).displayName || x.key)}<div class="muted">${esc(x.key)}</div>`, esc(changedFields(x, GP_FIELDS).join(', '))]));
+    } else if (p.startsWith('windows\\system32\\windowspowershell\\v1.0\\modules\\')) {
+      const [o, n] = await summaryParts('powershell', p.split('\\')[5]);
+      const rows = objectDiff(o && o.commands, n && n.commands).map((x) => [changeCell(x), esc(x.key), esc(x.new || x.old)]);
+      if (o && n && o.version !== n.version) rows.push([changeCell({ change: 'changed' }), '(module version)', esc(`${o.version || '?'} → ${n.version || '?'}`)]);
+      body = `<p class="muted">The commands of its module (${esc((n || o || {}).name || p.split('\\')[5])}):</p>` + detailTable(['Change', 'Command', 'Kind'], rows);
+    } else if (/^windows\\immersivecontrolpanel\\settings\\allsystemsettings_/.test(p)) {
+      // (The search index's three files hold the same entries, read together)
+      const rows = await summaryRows('settingsSearch', (page, o, n) => objectDiff(o && o.entries, n && n.entries).map((x) => ({ ...x, page: (n && n.title) || (o && o.title) || page })));
+      body = '<p class="muted">The entries of Settings\' search index (its three files, read together):</p>' + detailTable(['Change', 'Page', 'Entry', 'Feature'], rows.map((x) => [changeCell(x),
+        esc(x.page), `${textCell(rec(x).description || null)}<div class="muted">${breakable(x.key)}</div>`,
+        esc([rec(x).include && `with ${rec(x).include}`, rec(x).exclude && `without ${rec(x).exclude}`].filter(Boolean).join(', '))]));
+    } else if ((e.info || {}).releaseType || ((r.old || {}).info || {}).releaseType) {
+      body = detailTable(['', 'Old', 'New'], [['Release type', textCell(((r.old || {}).info || {}).releaseType || null), textCell(((r.new || {}).info || {}).releaseType || null)]]);
+    }
+    return `<div class="res-detail">${head}${body}<p class="muted">${esc(r.path)}</p></div>`;
+  };
+  await sub('files', 'Files', fileRows.then((rows) => rows.filter((r) => sortOf(r) === 'other')), [changeColumn,
+    { title: 'Kind', value: (r) => r.group, cls: 'mods' },
+    { title: 'Path', value: (r) => r.path, html: (r) => `<span class="res-path">${esc(r.path)}</span>`, cls: 'sgm' },
+    { title: 'Size', value: (r) => sizeOf(r.new) ?? sizeOf(r.old), html: (r) => (r.change === 'changed' ? `${esc(sizeText(r.old))} → ${esc(sizeText(r.new))}` : esc(sizeText(r.new || r.old))), cls: 'mods' },
+    { title: 'Read from it', value: readFrom, cls: 'mods' }], fileDetail);
 
   // Registry keys
   for (const [label, title] of Object.entries(REGISTRY_TITLES)) {

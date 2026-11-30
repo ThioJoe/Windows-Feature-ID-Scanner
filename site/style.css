@@ -280,3 +280,8 @@ td.res-cell { white-space: nowrap; }
 .res-grid td { text-align: center; vertical-align: bottom; }
 .res-size { display: inline-block; text-align: center; font-size: 11px; }
 .res-none { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; min-width: 32px; min-height: 32px; border: 2px dotted color-mix(in srgb, var(--muted) 55%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--border) 45%, transparent); color: var(--muted); font-size: 10px; }
+.res-fields { width: auto; min-width: 0; }
+.res-fields th { position: static; background: none; cursor: auto; text-align: left; vertical-align: top; white-space: nowrap; padding: 3px 10px 3px 0; }
+.res-fields td { vertical-align: top; padding: 3px 10px 3px 0; font-size: 12px; }
+.res-media { max-width: 260px; max-height: 160px; vertical-align: middle; }
+audio.res-media { height: 32px; }

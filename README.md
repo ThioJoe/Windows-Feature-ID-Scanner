@@ -34,7 +34,7 @@ Automated scanning for Windows Feature ID details in each newly released Windows
 - **UI text**: String tables, message tables, dialogs, and menus
 - **APIs**: Exported functions and WinRT types/members
 - **Fonts**: System icon, emoji, and UI fonts (`Segoe Fluent Icons`, `Segoe MDL2 Assets`, `Segoe UI Emoji`, `Segoe UI Variable`) and their glyphs
-- **Shell & system files**: Shell UI assets (images, SVGs, Lottie animations, OOBE/web UI files), Group Policy templates, wallpapers, sounds, themes, inbox PowerShell modules, servicing packages, and scheduled tasks
+- **Shell & system files**: Shell UI images, SVGs, Lottie animations and videos, wallpapers, and sounds; and what's in the other files (which aren't stored): Group Policy templates' policies, inbox PowerShell modules' commands, scheduled tasks (what they run, how often, and as whom), app package manifests, the shell's English UI strings and XAML pages, themes' settings, and servicing packages' release types
 - **Registry data**: MDM/CSP policy definitions, services and drivers, ETW providers, and WinRT activatable classes
 - **File inventory**: Complete list of files in the build
 
@@ -51,7 +51,8 @@ Automated scanning for Windows Feature ID details in each newly released Windows
   - UI text changes (strings, messages, dialogs, and menus)
   - Added or removed APIs (exported functions and WinRT types/members)
   - New, removed, or changed font glyphs and emoji, rendered side by side using each build's font
-  - Added, removed, or changed shell UI files, Group Policy templates, wallpapers, sounds, themes, PowerShell modules, servicing packages, and scheduled tasks, with previews and file links
+  - Added, removed, or changed Group Policy policies, PowerShell commands, scheduled tasks, app packages' capabilities and extensions, and theme settings
+  - Added, removed, or changed shell UI files, Group Policy templates, wallpapers, sounds, themes, PowerShell modules, servicing packages, and scheduled tasks, with image previews and sounds and videos played on the page
   - Registry changes (MDM/CSP policies, services/drivers, ETW providers, and WinRT classes)
   - Full list of files added and removed across the build
 - The build each removed or newly named feature first appeared in
