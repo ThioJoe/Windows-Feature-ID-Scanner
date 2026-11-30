@@ -74,9 +74,10 @@ const lightImage = (kind, hash) => Boolean(imageInfo.light[kind] && imageInfo.li
 // folder names when what's in them is updated: the hash a driver package's folder in the driver store is named with
 // (ntprint.inf_amd64_6fe9a2a3d1e1d2f8), and the version the Windows Security platform's and the servicing stack's folders are named with;
 // and without the part of a user's SID that each installation makes at random, which the user's scheduled tasks are named with
-// (OneDrive Reporting Task-S-1-5-21-3232315755-792266115-1101815571-1000)
+// (OneDrive Reporting Task-S-1-5-21-3232315755-792266115-1101815571-1000), and the ID Edge's updater names its tasks with
 const userSid = (s) => s.replace(/(s-1-5-21)-\d+-\d+-\d+(?=-\d+)/gi, '$1-*');
 const fileKey = (path) => userSid(path.toLowerCase()
+  .replace(/^(windows\\system32\\tasks\\microsoftedgeupdatetaskmachine(?:core|ua))\{[0-9a-f-]+\}$/, '$1')
   .replace(/^(windows\\system32\\driverstore\\filerepository\\[^\\]+?)_[0-9a-f]{16}(?=\\|\.ini$)/, '$1')
   .replace(/^(windows\\system32\\securityhealth|windows\\servicing\\version)\\\d+\.\d+\.\d+\.\d+[^\\]*(?=\\)/, '$1\\*'));
 // (The whole path where another path has the same key already: two versions of a driver package)
@@ -273,8 +274,10 @@ function fileGroup(path) {
   return 'Shell UI files';
 }
 
-// Folders of apps that update themselves (Edge, Copilot, the Store's apps): what they hold depends on when the build's VM ran, not on the build
-const SELF_UPDATING = ['program files (x86)\\microsoft\\edge', 'program files (x86)\\microsoft\\copilot\\', 'program files (x86)\\microsoft\\temp\\', 'program files\\windowsapps\\'];
+// Folders of apps that update themselves (Edge, Copilot, the Store's apps), and Windows' temporary folder (SystemTemp, whose folders are
+// named at random): what they hold depends on when the build's VM ran, not on the build
+const SELF_UPDATING = ['program files (x86)\\microsoft\\edge', 'program files (x86)\\microsoft\\copilot\\', 'program files (x86)\\microsoft\\temp\\', 'program files\\windowsapps\\',
+  'windows\\systemtemp\\'];
 const selfUpdating = (key) => SELF_UPDATING.some((s) => key.startsWith(s));
 // Windows\SystemApps\Shared\<name>\<hash>\: copies of the system apps' files, in folders named with a hash that changes when the file does.
 // Compared by path, a changed file there would be listed as removed and added again, so a copy is left out where the same build has the
@@ -316,12 +319,12 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const copyA = sharedCopies([...fa].map(([k, f]) => [k, f.hash])), copyB = sharedCopies([...fb].map(([k, f]) => [k, f.hash]));
   const changes = [];
   for (const [k, n] of fb) {
-    if (copyB(k, n.hash)) continue;
+    if (copyB(k, n.hash) || selfUpdating(k)) continue;
     const o = fa.get(k);
     if (!o) changes.push({ path: n.path, change: 'added', old: null, new: ib.entries[n.hash] });
     else if (!sameHash(o.hash, n.hash)) changes.push({ path: n.path, change: 'changed', old: ia.entries[o.hash], new: ib.entries[n.hash] });
   }
-  for (const [k, o] of fa) if (!fb.has(k) && !copyA(k, o.hash)) changes.push({ path: o.path, change: 'removed', old: ia.entries[o.hash], new: null });
+  for (const [k, o] of fa) if (!fb.has(k) && !copyA(k, o.hash) && !selfUpdating(k)) changes.push({ path: o.path, change: 'removed', old: ia.entries[o.hash], new: null });
   const partOf = (entry, part) => (entry && entry.d && entry.d[part]) || null;
   const partChanged = (c, part) => partOf(c.old, part) !== partOf(c.new, part);
   const loadBoth = (c, part) => Promise.all([partOf(c.old, part), partOf(c.new, part)].map((h) => (h ? loadPart(h) : null)));
