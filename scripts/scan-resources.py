@@ -2300,6 +2300,11 @@ def read_task(data):
 
 MANIFEST_NAMES = ('Name', 'Alias', 'TaskId', 'Id', 'ActivatableClassId', 'Executable', 'EntryPoint')
 
+def caseless(s):
+    """A sort key that ignores letter case, and puts two names that differ only in it in the same order every time (a set's order
+    depends on Python's string hashing, which changes from run to run)"""
+    return s.lower(), s
+
 def read_appx_manifest(data):
     """An app package's manifest: its identity, apps, capabilities, the extensions it declares (by category, with each of their names:
     the protocols, app services, classes, ... they declare) and what it depends on"""
@@ -2319,7 +2324,7 @@ def read_appx_manifest(data):
                                          'not in the app list' if visual is not None and visual.get('AppListEntry') == 'none' else None) if x))
     if apps:
         info['apps'] = apps
-    capabilities = sorted({('device: ' if c.tag == 'DeviceCapability' else '') + c.get('Name') for c in root.iterfind('Capabilities/*') if c.get('Name')}, key=str.lower)
+    capabilities = sorted({('device: ' if c.tag == 'DeviceCapability' else '') + c.get('Name') for c in root.iterfind('Capabilities/*') if c.get('Name')}, key=caseless)
     if capabilities:
         info['capabilities'] = capabilities
     extensions = set()
@@ -2333,7 +2338,7 @@ def read_appx_manifest(data):
         # (One for each name, so that a class added to an extension that has many is one change)
         extensions.update(['%s: %s' % (ext.get('Category'), name) for name in names] or [ext.get('Category') or '?'])
     if extensions:
-        info['extensions'] = sorted(extensions, key=str.lower)
+        info['extensions'] = sorted(extensions, key=caseless)
     dependencies = ['%s %s' % (d.get('Name'), d.get('MinVersion') or '') for d in root.iterfind('Dependencies/*') if d.get('Name')]
     if dependencies:
         info['dependencies'] = sorted(x.strip() for x in dependencies)
