@@ -1410,10 +1410,11 @@ try {
     $sfcCode = $LASTEXITCODE
     $sfc -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 2 | ForEach-Object { Write-Log $_.Trim() }
     $sfcOk = $sfc -match 'did not find any integrity violations'
-    $details = @(); $variants = @(); $pnp = @(); $pnpOnly = $false
+    $details = @(); $variants = @(); $pnp = @(); $pnpOnly = $false; $images = @()
     if (-not $sfcOk) {
-        # What sfc found, from its lines in the CBS log (all of it if the log was started anew meanwhile)
-        $log = @(Get-Content $cbsLog)
+        # What sfc found, from its lines in the CBS log (all of it if the log was started anew meanwhile). Split from the whole text: a
+        # line Get-Content gives on its own carries its PSPath and other properties, which ConvertTo-Json writes as an object
+        $log = @((Get-Content $cbsLog -Raw) -split '\r?\n')
         if ($log.Count -gt $start) { $log = @($log | Select-Object -Skip $start) }
         $details = @($log | Where-Object { $_ -match '\[SR\] (Repairing file|Cannot repair)|Hashes for file member|^\s+(Expected|Actual):|\[Pnp\] Corrupt file:' })
         # sfc's check of the drivers Windows has deployed (PnP) flags a file in System32\drivers that isn't the one its driver package has
@@ -1429,11 +1430,17 @@ try {
             (Test-Path $variant) -and $variant -notin $flagged -and (Get-FileHash $_).Hash -eq (Get-FileHash $variant).Hash
         })
         if ($flagged -and $variants.Count -eq $flagged.Count -and -not ($details -match 'Cannot repair')) { $sfcOk = $true }
+        # Images (no code) the component store lists another version of, with their hashes: the host checks them against Microsoft's image
+        $others = @($flagged | Where-Object { $_ -notin $variants })
+        if ($others -and -not $pnp -and -not ($details -match 'Cannot repair') -and
+            -not @($others | Where-Object { [IO.Path]::GetExtension($_) -notin '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico' })) {
+            $images = @($others | ForEach-Object { @{ path = $_; sha256 = $(if (Test-Path $_) { (Get-FileHash $_).Hash }) } })
+        }
         if (-not $details) { $details = @(Select-String -Path $cbsLog -Pattern '\[SR\]' | Select-Object -Last 50 | ForEach-Object { $_.Line }) }
         $details = @($details | Select-Object -First 50)
     }
     Write-Result (@{ dism = (($dism -join "`n") -match 'No component store corruption detected'); dismCode = $dismCode; sfc = $sfcOk; sfcCode = $sfcCode; sfcDetails = $details; sfcVariants = $variants
-                     sfcPnp = @($pnp); sfcPnpOnly = [bool]$pnpOnly } | ConvertTo-Json -Compress -Depth 4)
+                     sfcPnp = @($pnp); sfcPnpOnly = [bool]$pnpOnly; sfcImages = @($images) } | ConvertTo-Json -Compress -Depth 4)
 } catch { Write-Result (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress) }
 '@) | ConvertFrom-Json
 
@@ -1476,21 +1483,28 @@ try {
 
     # Microsoft's 24H2 image of September 2024 has bthmodem.sys in System32\drivers as it was deployed (26100.1), while its driver package,
     # updated in the image, has 26100.1301, so sfc's check of deployed drivers flags it. sfc finding only that, of files each exactly as in
-    # Microsoft's image (by the list of the image's files, made before Windows first started), isn't a violation.
+    # Microsoft's image (by the list of the image's files, made before Windows first started), isn't a violation. Nor are images (no code)
+    # each exactly as in Microsoft's image where the component store lists another version: the Beta and Experimental builds of December 4,
+    # 2026 (26320.10137 and 26340.10147) list a new StoreLogo.png for the MicrosoftWindows.Client.* system apps, which Windows leaves as the
+    # image has it, on users' PCs too (sfc flags it again after repairing it).
     $pnpAsImage = $false
-    if (-not $health.error -and -not $health.sfc -and $health.sfcPnpOnly) {
+    $imagesAsImage = $false
+    $asImage = @(if ($health.sfcPnpOnly) { $health.sfcPnp } elseif ($health.sfcImages) { $health.sfcImages })
+    if (-not $health.error -and -not $health.sfc -and $asImage) {
         $listing = Join-Path $WorkDir 'image-files.csv.gz'
         if (Test-Path $listing) {
             $flaggedHashes = @{}
-            foreach ($p in @($health.sfcPnp)) { $flaggedHashes[($p.path -replace '^[A-Za-z]:\\', '').ToLower()] = $p.sha256 }
+            foreach ($p in $asImage) { $flaggedHashes[($p.path -replace '^[A-Za-z]:\\', '').ToLower()] = $p.sha256 }
             $reader = New-Object IO.StreamReader (New-Object IO.Compression.GZipStream ([IO.File]::OpenRead($listing)), ([IO.Compression.CompressionMode]::Decompress))
             try { $imageRows = $reader.ReadToEnd() | ConvertFrom-Csv } finally { $reader.Close() }
             $same = @($imageRows | Where-Object { $p = ($_.path -replace '^[A-Za-z]:\\', '').ToLower(); $flaggedHashes[$p] -and $_.sha256 -eq $flaggedHashes[$p] })
-            $pnpAsImage = $same.Count -eq $flaggedHashes.Count
+            $pnpAsImage = $same.Count -eq $flaggedHashes.Count -and [bool]$health.sfcPnpOnly
+            $imagesAsImage = $same.Count -eq $flaggedHashes.Count -and -not $health.sfcPnpOnly
         }
         if ($pnpAsImage) { Log "sfc: only its check of deployed drivers flags files, each exactly as in Microsoft's image: $(@($health.sfcPnp | ForEach-Object { $_.path }) -join ', ')" }
+        if ($imagesAsImage) { Log "sfc: only images (no code) differ from what the component store lists, each exactly as in Microsoft's image: $(@($health.sfcImages | ForEach-Object { $_.path }) -join ', ')" }
     }
-    Save-Report 'verification.json' @{ build = $build; servicing = $servicing; cumulativeUpdatePackage = $rollup; health = $health; files = $files; sfcPnpAsImage = $pnpAsImage }
+    Save-Report 'verification.json' @{ build = $build; servicing = $servicing; cumulativeUpdatePackage = $rollup; health = $health; files = $files; sfcPnpAsImage = $pnpAsImage; sfcImagesAsImage = $imagesAsImage }
     $failures = @()
     # (An Insider build installed as a feature update can be all in its base packages, with no cumulative update of its own)
     if (-not $rollup -and -not $InsiderChannel) { $failures += "no installed cumulative update package for build $build" }
@@ -1499,7 +1513,7 @@ try {
     if ($health.error) { $failures += "health checks failed: $($health.error)" }
     else {
         if (-not $health.dism) { $failures += "DISM /ScanHealth found problems (exit code $($health.dismCode))" }
-        if (-not $health.sfc -and -not $pnpAsImage) { $failures += "sfc /verifyonly found integrity violations: $($health.sfcDetails -join ' | ')" }
+        if (-not $health.sfc -and -not $pnpAsImage -and -not $imagesAsImage) { $failures += "sfc /verifyonly found integrity violations: $($health.sfcDetails -join ' | ')" }
         elseif ($health.sfcVariants) { Log "sfc: these files are the _preview variants the build has next to them, as Windows runs them: $($health.sfcVariants -join ', ')" }
     }
     if ($files -and $files.exitCode -ne '0') { $failures += "the file check found problems or failed ($($files.exitCode)); see verification-files.json" }
