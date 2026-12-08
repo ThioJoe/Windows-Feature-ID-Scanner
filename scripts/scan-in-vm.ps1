@@ -1694,6 +1694,14 @@ function Invoke-ResourceScan([string]$build) {
     # list of every file that the VM's check made (files.csv.gz) goes with it. Outside -ResourcesOnly, a failure only means the
     # build has no resource data this time.
     try {
+        # The scheduled tasks this script ran its steps with (Invoke-VmTask's, whose scripts are in C:\scan-tasks, and the trace's, in
+        # C:\scan) are the scan's, not the build's: they're removed first, or the build's scheduled tasks would include them
+        $removed = Invoke-InVM -Retry {
+            $tasks = @(Get-ScheduledTask -TaskPath '\' | Where-Object { @($_.Actions | Where-Object { $_.Arguments -match 'C:\\scan(-tasks)?\\' }).Count })
+            $tasks | Unregister-ScheduledTask -Confirm:$false
+            $tasks | ForEach-Object { $_.TaskName }
+        }
+        Log "Removed the scan's own scheduled tasks: $(@($removed) -join ', ')"
         Close-VmSession
         Log 'Shutting Windows down to read the VM''s disk'
         Stop-VM -Name $VmName -Force  # A shutdown through Windows, not a power-off
