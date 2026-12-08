@@ -1379,7 +1379,7 @@ function Get-VmFileHashes([string[]]$paths) {
     return $hashes
 }
 
-function Read-SfcFindings([string]$folder, [long]$start, [scriptblock]$hashesOf, [string]$imageListing) {
+function Read-SfcFindings([string]$folder, [long]$start, [scriptblock]$hashesOf, [string]$imageListing, [string]$storedList) {
     # What sfc /verifyonly found, read here from the files the VM's health check saved, copied whole into $folder: sfc's own output,
     # and its lines in the CBS log, from where the log was before sfc ran ($start, in bytes; all of it if the log was started anew
     # meanwhile). $hashesOf gives the SHA-256 of files in the VM by path. ok: sfc found nothing, or only what isn't a violation:
@@ -1389,11 +1389,14 @@ function Read-SfcFindings([string]$folder, [long]$start, [scriptblock]$hashesOf,
     # - Files only sfc's check of the drivers Windows has deployed (PnP) flags, each exactly as in Microsoft's image ($imageListing, the
     #   list of the image's files made before Windows first started): Microsoft's 24H2 image of September 2024 has bthmodem.sys in
     #   System32\drivers as it was deployed (26100.1), while its driver package, updated in the image, has 26100.1301.
-    # - Images (no code) each exactly as in Microsoft's image, where the component store lists another version: the Beta and
-    #   Experimental builds of December 4, 2026 (26320.10137 and 26340.10147) list a new StoreLogo.png for the MicrosoftWindows.Client.*
-    #   system apps, which Windows leaves as the image has it, on users' PCs too (sfc flags it again after repairing it).
+    # - Images (no code) the component store lists another version of, each byte for byte one Microsoft shipped: exactly as in
+    #   Microsoft's image, or an image an earlier scanned build has (the scanner stores each image file once in the assets branch, in
+    #   images\, named by the first 16 or 20 hex digits of its SHA-256; $storedList is the branch's file list). The Beta and Experimental
+    #   builds of December 4, 2026 (26320.10137 and 26340.10147) list a new StoreLogo.png for the MicrosoftWindows.Client.* system apps,
+    #   but Windows keeps the one every earlier build has, on users' PCs too (sfc flags it again after repairing it).
     $r = [ordered]@{ ok = [IO.File]::ReadAllText((Join-Path $folder 'sfc.txt')) -match 'did not find any integrity violations'
-                     details = @(); flagged = @(); variants = @(); pnp = @(); images = @(); pnpAsImage = $false; imagesAsImage = $false; hashes = @{} }
+                     details = @(); flagged = @(); variants = @(); pnp = @(); images = @(); pnpAsImage = $false; imagesAsImage = $false; imagesStored = $false
+                     hashes = @{} }
     if ($r.ok) { return $r }
     $log = New-Object IO.MemoryStream
     $gz = New-Object IO.Compression.GZipStream ([IO.File]::OpenRead((Join-Path $folder 'CBS.log.gz'))), ([IO.Compression.CompressionMode]::Decompress)
@@ -1423,6 +1426,15 @@ function Read-SfcFindings([string]$folder, [long]$start, [scriptblock]$hashesOf,
         $unlike = @($asImage | Where-Object { $h = $image[($_ -replace '^[A-Za-z]:\\', '').ToLower()]; -not ($h -and $r.hashes[$_] -and $h -eq $r.hashes[$_]) })
         if (-not $unlike) {
             if ($pnpOnly) { $r.pnpAsImage = $true } else { $r.imagesAsImage = $true }
+            $r.ok = $true
+        }
+    }
+    if ($r.images -and -not $r.ok -and $storedList -and (Test-Path $storedList)) {
+        $stored = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($p in [IO.File]::ReadLines($storedList)) { if ($p -match '^images/[^/]+/[0-9a-f]/([0-9a-f]{16}|[0-9a-f]{20})\.[a-z]+$') { [void]$stored.Add($Matches[1]) } }
+        $unseen = @($r.images | Where-Object { $h = [string]$r.hashes[$_]; -not ($h.Length -eq 64 -and ($stored.Contains($h.Substring(0, 16)) -or $stored.Contains($h.Substring(0, 20)))) })
+        if (-not $unseen) {
+            $r.imagesStored = $true
             $r.ok = $true
         }
     }
@@ -1497,7 +1509,7 @@ try {
         $s = Get-VmSession
         foreach ($f in 'dism.txt', 'sfc.txt', 'CBS.log.gz') { Copy-Item -FromSession $s -Path "C:\scan\health\$f" -Destination $healthDir -Force -ErrorAction Stop }
         $dismOk = [IO.File]::ReadAllText((Join-Path $healthDir 'dism.txt')) -match 'No component store corruption detected'
-        $sfcFindings = Read-SfcFindings $healthDir ([long]$health.cbsLogStart) ${function:Get-VmFileHashes} (Join-Path $WorkDir 'image-files.csv.gz')
+        $sfcFindings = Read-SfcFindings $healthDir ([long]$health.cbsLogStart) ${function:Get-VmFileHashes} (Join-Path $WorkDir 'image-files.csv.gz') $ResourcesKnown
     }
 
     $files = $null
@@ -1540,6 +1552,7 @@ try {
     if ($sfcFindings.variants) { Log "sfc: these files are the _preview variants the build has next to them, as Windows runs them: $($sfcFindings.variants -join ', ')" }
     if ($sfcFindings.pnpAsImage) { Log "sfc: only its check of deployed drivers flags files, each exactly as in Microsoft's image: $($sfcFindings.pnp -join ', ')" }
     if ($sfcFindings.imagesAsImage) { Log "sfc: only images (no code) differ from what the component store lists, each exactly as in Microsoft's image: $($sfcFindings.images -join ', ')" }
+    if ($sfcFindings.imagesStored) { Log "sfc: only images (no code) differ from what the component store lists, each byte for byte one an earlier scanned build has: $($sfcFindings.images -join ', ')" }
     Save-Report 'verification.json' @{ build = $build; servicing = $servicing; cumulativeUpdatePackage = $rollup; health = $health; dism = $dismOk; sfc = $sfcFindings; files = $files }
     $failures = @()
     # (An Insider build installed as a feature update can be all in its base packages, with no cumulative update of its own)
