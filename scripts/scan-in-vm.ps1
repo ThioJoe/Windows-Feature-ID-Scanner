@@ -1365,6 +1365,72 @@ try {
     Log "WARNING: the Store apps aren't all up to date, even after a restart: $((@($r.left) + @($r.errors)) -join '; ')"
 }
 
+function Get-VmFileHashes([string[]]$paths) {
+    # The SHA-256 of each of these files in the VM, by path ('' for one that isn't there: a string, as nothing comes back from the VM
+    # as an empty object, which isn't $null)
+    $hashes = @{}
+    if ($paths) {
+        $found = Invoke-InVM -Retry -arguments (, $paths) {
+            param($paths)
+            foreach ($p in $paths) { [pscustomobject]@{ Path = $p; Sha256 = if (Test-Path -LiteralPath $p) { (Get-FileHash -LiteralPath $p).Hash } else { '' } } }
+        }
+        foreach ($f in @($found)) { $hashes[$f.Path] = $f.Sha256 }
+    }
+    return $hashes
+}
+
+function Read-SfcFindings([string]$folder, [long]$start, [scriptblock]$hashesOf, [string]$imageListing) {
+    # What sfc /verifyonly found, read here from the files the VM's health check saved, copied whole into $folder: sfc's own output,
+    # and its lines in the CBS log, from where the log was before sfc ran ($start, in bytes; all of it if the log was started anew
+    # meanwhile). $hashesOf gives the SHA-256 of files in the VM by path. ok: sfc found nothing, or only what isn't a violation:
+    # - A file that's the same as its _preview variant, which sfc doesn't flag: after its first start, a Future Platforms build runs
+    #   eBPF's <name>_preview files as <name> (System32\ebpfapi.dll is then ebpfapi_preview.dll), while the component store has <name>
+    #   as it was.
+    # - Files only sfc's check of the drivers Windows has deployed (PnP) flags, each exactly as in Microsoft's image ($imageListing, the
+    #   list of the image's files made before Windows first started): Microsoft's 24H2 image of September 2024 has bthmodem.sys in
+    #   System32\drivers as it was deployed (26100.1), while its driver package, updated in the image, has 26100.1301.
+    # - Images (no code) each exactly as in Microsoft's image, where the component store lists another version: the Beta and
+    #   Experimental builds of December 4, 2026 (26320.10137 and 26340.10147) list a new StoreLogo.png for the MicrosoftWindows.Client.*
+    #   system apps, which Windows leaves as the image has it, on users' PCs too (sfc flags it again after repairing it).
+    $r = [ordered]@{ ok = [IO.File]::ReadAllText((Join-Path $folder 'sfc.txt')) -match 'did not find any integrity violations'
+                     details = @(); flagged = @(); variants = @(); pnp = @(); images = @(); pnpAsImage = $false; imagesAsImage = $false; hashes = @{} }
+    if ($r.ok) { return $r }
+    $log = New-Object IO.MemoryStream
+    $gz = New-Object IO.Compression.GZipStream ([IO.File]::OpenRead((Join-Path $folder 'CBS.log.gz'))), ([IO.Compression.CompressionMode]::Decompress)
+    try { $gz.CopyTo($log) } finally { $gz.Close() }
+    $from = if ($start -le $log.Length) { $start } else { 0 }
+    $lines = [Text.Encoding]::UTF8.GetString($log.GetBuffer(), [int]$from, [int]($log.Length - $from)) -split '\r?\n'
+    $details = @($lines | Where-Object { $_ -match '\[SR\] (Repairing file|Cannot repair)|Hashes for file member|^\s+(Expected|Actual):|\[Pnp\] Corrupt file:' })
+    $r.pnp = @($details | ForEach-Object { if ($_ -match '\[Pnp\] Corrupt file: (.+)$') { $Matches[1].Trim() } } | Select-Object -Unique)
+    $r.flagged = @($details | ForEach-Object { if ($_ -match '\[SR\] Repairing file \\\?\?\\(.+?) from store') { $Matches[1] -replace '\\\\', '\' } } | Select-Object -Unique)
+    $variantOf = @{}
+    foreach ($f in $r.flagged) {
+        $variantOf[$f] = [IO.Path]::Combine([IO.Path]::GetDirectoryName($f), [IO.Path]::GetFileNameWithoutExtension($f) + '_preview' + [IO.Path]::GetExtension($f))
+    }
+    $r.hashes = & $hashesOf @(@($r.flagged) + @($variantOf.Values) + @($r.pnp) | Select-Object -Unique)
+    $r.variants = @($r.flagged | Where-Object { $v = $variantOf[$_]; $r.hashes[$v] -and $v -notin $r.flagged -and $r.hashes[$_] -eq $r.hashes[$v] })
+    $cannot = @($details -match 'Cannot repair').Count -gt 0
+    $others = @($r.flagged | Where-Object { $_ -notin $r.variants })
+    if ($r.flagged -and -not $others -and -not $r.pnp -and -not $cannot) { $r.ok = $true }
+    if ($others -and -not $r.pnp -and -not $cannot -and
+        -not @($others | Where-Object { [IO.Path]::GetExtension($_) -notin '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico' })) { $r.images = $others }
+    $pnpOnly = $r.pnp.Count -gt 0 -and -not @($details | Where-Object { $_ -notmatch '\[Pnp\] Corrupt file:' })
+    $asImage = @(if ($pnpOnly) { $r.pnp } else { $r.images })
+    if ($asImage -and (Test-Path $imageListing)) {
+        $image = @{}
+        $reader = New-Object IO.StreamReader (New-Object IO.Compression.GZipStream ([IO.File]::OpenRead($imageListing)), ([IO.Compression.CompressionMode]::Decompress))
+        try { foreach ($row in ($reader.ReadToEnd() | ConvertFrom-Csv)) { $image[($row.path -replace '^[A-Za-z]:\\', '').ToLower()] = $row.sha256 } } finally { $reader.Close() }
+        $unlike = @($asImage | Where-Object { $h = $image[($_ -replace '^[A-Za-z]:\\', '').ToLower()]; -not ($h -and $r.hashes[$_] -and $h -eq $r.hashes[$_]) })
+        if (-not $unlike) {
+            if ($pnpOnly) { $r.pnpAsImage = $true } else { $r.imagesAsImage = $true }
+            $r.ok = $true
+        }
+    }
+    if (-not $details) { $details = @($lines | Where-Object { $_ -match '\[SR\]' } | Select-Object -Last 50) }
+    $r.details = @($details | Select-Object -First 50)
+    return $r
+}
+
 function Test-VmInstallation([string[]]$kbs) {
     # Checks, before the scan, that the VM's Windows is complete for its build. Any failure stops the run, so nothing is recorded.
     #   1. Windows' servicing: the build's cumulative update is installed, and no update is half installed or waiting for a restart
@@ -1397,52 +1463,42 @@ function Test-VmInstallation([string[]]$kbs) {
     $rollup = @($servicing.Rollups | Where-Object { $_ -match "~~\d+\.$ubr\." })
     Log "Servicing: $($servicing.Packages) packages; cumulative update package $(if ($rollup) { $rollup[0] } else { 'missing' }); $($servicing.Unfinished.Count) unfinished; restart pending: $($servicing.RestartPending)$(if ($servicing.ImageRestartPending) { ' (not counting the one Microsoft''s image leaves pending)' })"
 
+    # DISM /ScanHealth and sfc /verifyonly run in the VM, which saves what they wrote and the whole CBS log as files; the host copies
+    # them whole (to health\ in the output, kept with the run's artifacts) and reads them itself (Read-SfcFindings)
     $health = (Invoke-VmTask 'ScanHealth' -timeoutMinutes 150 -script @'
 try {
+    New-Item -ItemType Directory -Force C:\scan\health | Out-Null
     Write-Log 'DISM /Cleanup-Image /ScanHealth'
     $dism = @(& dism.exe /English /Online /Cleanup-Image /ScanHealth)
     $dismCode = $LASTEXITCODE
+    [IO.File]::WriteAllLines('C:\scan\health\dism.txt', [string[]]$dism)
     $dism | Where-Object { $_.Trim() } | Select-Object -Last 2 | ForEach-Object { Write-Log $_.Trim() }
     Write-Log 'sfc /verifyonly'
     $cbsLog = 'C:\Windows\Logs\CBS\CBS.log'
-    $start = @(Get-Content $cbsLog -ErrorAction SilentlyContinue).Count
+    $start = if (Test-Path $cbsLog) { (Get-Item $cbsLog).Length } else { 0 }  # (Where sfc's lines start in the CBS log)
     $sfc = ((& sfc.exe /verifyonly) -join "`n") -replace "`0", ''  # sfc writes UTF-16
     $sfcCode = $LASTEXITCODE
+    [IO.File]::WriteAllText('C:\scan\health\sfc.txt', $sfc)
     $sfc -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 2 | ForEach-Object { Write-Log $_.Trim() }
-    $sfcOk = $sfc -match 'did not find any integrity violations'
-    $details = @(); $variants = @(); $pnp = @(); $pnpOnly = $false; $images = @()
-    if (-not $sfcOk) {
-        # What sfc found, from its lines in the CBS log (all of it if the log was started anew meanwhile). Split from the whole text: a
-        # line Get-Content gives on its own carries its PSPath and other properties, which ConvertTo-Json writes as an object
-        $log = @((Get-Content $cbsLog -Raw) -split '\r?\n')
-        if ($log.Count -gt $start) { $log = @($log | Select-Object -Skip $start) }
-        $details = @($log | Where-Object { $_ -match '\[SR\] (Repairing file|Cannot repair)|Hashes for file member|^\s+(Expected|Actual):|\[Pnp\] Corrupt file:' })
-        # sfc's check of the drivers Windows has deployed (PnP) flags a file in System32\drivers that isn't the one its driver package has
-        $pnp = @($details | ForEach-Object { if ($_ -match '\[Pnp\] Corrupt file: (.+)$') { $Matches[1].Trim() } } | Select-Object -Unique |
-            ForEach-Object { @{ path = $_; sha256 = $(if (Test-Path $_) { (Get-FileHash $_).Hash }) } })
-        $pnpOnly = $pnp.Count -gt 0 -and -not @($details | Where-Object { $_ -notmatch '\[Pnp\] Corrupt file:' })
-        $flagged = @($details | ForEach-Object { if ($_ -match '\[SR\] Repairing file \\\?\?\\(.+?) from store') { $Matches[1] -replace '\\\\', '\' } } | Select-Object -Unique)
-        # Windows can run a file as a variant of it that the build has next to it: after its first start, a Future Platforms build
-        # runs eBPF's <name>_preview files as <name> (System32\ebpfapi.dll is then ebpfapi_preview.dll), while the component store
-        # has <name> as it was. A file that's the same as its _preview variant, which sfc doesn't flag, isn't a violation.
-        $variants = @($flagged | Where-Object {
-            $variant = Join-Path (Split-Path $_) ([IO.Path]::GetFileNameWithoutExtension($_) + '_preview' + [IO.Path]::GetExtension($_))
-            (Test-Path $variant) -and $variant -notin $flagged -and (Get-FileHash $_).Hash -eq (Get-FileHash $variant).Hash
-        })
-        if ($flagged -and $variants.Count -eq $flagged.Count -and -not ($details -match 'Cannot repair')) { $sfcOk = $true }
-        # Images (no code) the component store lists another version of, with their hashes: the host checks them against Microsoft's image
-        $others = @($flagged | Where-Object { $_ -notin $variants })
-        if ($others -and -not $pnp -and -not ($details -match 'Cannot repair') -and
-            -not @($others | Where-Object { [IO.Path]::GetExtension($_) -notin '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico' })) {
-            $images = @($others | ForEach-Object { @{ path = $_; sha256 = $(if (Test-Path $_) { (Get-FileHash $_).Hash }) } })
-        }
-        if (-not $details) { $details = @(Select-String -Path $cbsLog -Pattern '\[SR\]' | Select-Object -Last 50 | ForEach-Object { $_.Line }) }
-        $details = @($details | Select-Object -First 50)
-    }
-    Write-Result (@{ dism = (($dism -join "`n") -match 'No component store corruption detected'); dismCode = $dismCode; sfc = $sfcOk; sfcCode = $sfcCode; sfcDetails = $details; sfcVariants = $variants
-                     sfcPnp = @($pnp); sfcPnpOnly = [bool]$pnpOnly; sfcImages = @($images) } | ConvertTo-Json -Compress -Depth 4)
+    # The whole CBS log, gzipped, read with the sharing that lets CBS go on writing to it
+    $in = [IO.File]::Open($cbsLog, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    try {
+        $out = New-Object IO.Compression.GZipStream ([IO.File]::Create('C:\scan\health\CBS.log.gz')), ([IO.Compression.CompressionMode]::Compress)
+        try { $in.CopyTo($out) } finally { $out.Close() }
+    } finally { $in.Close() }
+    Write-Result (@{ dismCode = $dismCode; sfcCode = $sfcCode; cbsLogStart = $start } | ConvertTo-Json -Compress)
 } catch { Write-Result (@{ error = $_.Exception.Message } | ConvertTo-Json -Compress) }
 '@) | ConvertFrom-Json
+    $dismOk = $false
+    $sfcFindings = $null
+    if (-not $health.error) {
+        $healthDir = Join-Path $OutputDir 'health'
+        New-Item -ItemType Directory -Force $healthDir | Out-Null
+        $s = Get-VmSession
+        foreach ($f in 'dism.txt', 'sfc.txt', 'CBS.log.gz') { Copy-Item -FromSession $s -Path "C:\scan\health\$f" -Destination $healthDir -Force -ErrorAction Stop }
+        $dismOk = [IO.File]::ReadAllText((Join-Path $healthDir 'dism.txt')) -match 'No component store corruption detected'
+        $sfcFindings = Read-SfcFindings $healthDir ([long]$health.cbsLogStart) ${function:Get-VmFileHashes} (Join-Path $WorkDir 'image-files.csv.gz')
+    }
 
     $files = $null
     if ($kbs) {
@@ -1481,30 +1537,10 @@ try {
         Log $(if ($InsiderChannel) { "No file lists to check the files against (Microsoft doesn't publish them for Insider builds)" } else { 'No update to check the files against (the build has no cumulative update of its own)' })
     }
 
-    # Microsoft's 24H2 image of September 2024 has bthmodem.sys in System32\drivers as it was deployed (26100.1), while its driver package,
-    # updated in the image, has 26100.1301, so sfc's check of deployed drivers flags it. sfc finding only that, of files each exactly as in
-    # Microsoft's image (by the list of the image's files, made before Windows first started), isn't a violation. Nor are images (no code)
-    # each exactly as in Microsoft's image where the component store lists another version: the Beta and Experimental builds of December 4,
-    # 2026 (26320.10137 and 26340.10147) list a new StoreLogo.png for the MicrosoftWindows.Client.* system apps, which Windows leaves as the
-    # image has it, on users' PCs too (sfc flags it again after repairing it).
-    $pnpAsImage = $false
-    $imagesAsImage = $false
-    $asImage = @(if ($health.sfcPnpOnly) { $health.sfcPnp } elseif ($health.sfcImages) { $health.sfcImages })
-    if (-not $health.error -and -not $health.sfc -and $asImage) {
-        $listing = Join-Path $WorkDir 'image-files.csv.gz'
-        if (Test-Path $listing) {
-            $flaggedHashes = @{}
-            foreach ($p in $asImage) { $flaggedHashes[($p.path -replace '^[A-Za-z]:\\', '').ToLower()] = $p.sha256 }
-            $reader = New-Object IO.StreamReader (New-Object IO.Compression.GZipStream ([IO.File]::OpenRead($listing)), ([IO.Compression.CompressionMode]::Decompress))
-            try { $imageRows = $reader.ReadToEnd() | ConvertFrom-Csv } finally { $reader.Close() }
-            $same = @($imageRows | Where-Object { $p = ($_.path -replace '^[A-Za-z]:\\', '').ToLower(); $flaggedHashes[$p] -and $_.sha256 -eq $flaggedHashes[$p] })
-            $pnpAsImage = $same.Count -eq $flaggedHashes.Count -and [bool]$health.sfcPnpOnly
-            $imagesAsImage = $same.Count -eq $flaggedHashes.Count -and -not $health.sfcPnpOnly
-        }
-        if ($pnpAsImage) { Log "sfc: only its check of deployed drivers flags files, each exactly as in Microsoft's image: $(@($health.sfcPnp | ForEach-Object { $_.path }) -join ', ')" }
-        if ($imagesAsImage) { Log "sfc: only images (no code) differ from what the component store lists, each exactly as in Microsoft's image: $(@($health.sfcImages | ForEach-Object { $_.path }) -join ', ')" }
-    }
-    Save-Report 'verification.json' @{ build = $build; servicing = $servicing; cumulativeUpdatePackage = $rollup; health = $health; files = $files; sfcPnpAsImage = $pnpAsImage; sfcImagesAsImage = $imagesAsImage }
+    if ($sfcFindings.variants) { Log "sfc: these files are the _preview variants the build has next to them, as Windows runs them: $($sfcFindings.variants -join ', ')" }
+    if ($sfcFindings.pnpAsImage) { Log "sfc: only its check of deployed drivers flags files, each exactly as in Microsoft's image: $($sfcFindings.pnp -join ', ')" }
+    if ($sfcFindings.imagesAsImage) { Log "sfc: only images (no code) differ from what the component store lists, each exactly as in Microsoft's image: $($sfcFindings.images -join ', ')" }
+    Save-Report 'verification.json' @{ build = $build; servicing = $servicing; cumulativeUpdatePackage = $rollup; health = $health; dism = $dismOk; sfc = $sfcFindings; files = $files }
     $failures = @()
     # (An Insider build installed as a feature update can be all in its base packages, with no cumulative update of its own)
     if (-not $rollup -and -not $InsiderChannel) { $failures += "no installed cumulative update package for build $build" }
@@ -1512,9 +1548,8 @@ try {
     if ($servicing.RestartPending) { $failures += 'a restart is pending' }
     if ($health.error) { $failures += "health checks failed: $($health.error)" }
     else {
-        if (-not $health.dism) { $failures += "DISM /ScanHealth found problems (exit code $($health.dismCode))" }
-        if (-not $health.sfc -and -not $pnpAsImage -and -not $imagesAsImage) { $failures += "sfc /verifyonly found integrity violations: $($health.sfcDetails -join ' | ')" }
-        elseif ($health.sfcVariants) { Log "sfc: these files are the _preview variants the build has next to them, as Windows runs them: $($health.sfcVariants -join ', ')" }
+        if (-not $dismOk) { $failures += "DISM /ScanHealth found problems (exit code $($health.dismCode)); see health\dism.txt" }
+        if (-not $sfcFindings.ok) { $failures += "sfc /verifyonly found integrity violations: $($sfcFindings.details -join ' | ') (the whole CBS log is health\CBS.log.gz)" }
     }
     if ($files -and $files.exitCode -ne '0') { $failures += "the file check found problems or failed ($($files.exitCode)); see verification-files.json" }
     if ($failures) { throw "The VM's Windows isn't what build $build should be: $($failures -join '; ')" }
