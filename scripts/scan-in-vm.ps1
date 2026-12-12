@@ -608,23 +608,35 @@ function Install-CumulativeUpdate([string[]]$urls) {
     # The VM downloads the update's files from Microsoft itself (copying them in through PowerShell Direct is much slower). As Microsoft
     # documents for updates that come with checkpoint updates, DISM is given the update itself; it finds the checkpoint updates in the
     # same folder and installs the ones the VM still needs. (Given the whole folder, it tries all of them, and one that is older than
-    # the base image fails to install.) DISM also checks the files' signatures.
+    # the base image fails to install.) DISM also checks the files' signatures. Before that, each file is checked against the SHA-1 its
+    # name ends with, and downloaded again if it differs: on December 12, 2026 curl reported a download of KB5143578's file finished when
+    # it had 4,186 MB of its 4,629, and DISM rejected it ("The data is invalid").
     $result = Invoke-VmTask 'ScanLCU' -timeoutMinutes 150 -script (@'
 New-Item -ItemType Directory -Force C:\scan-updates | Out-Null
 foreach ($url in @(__URLS__)) {
     $name = [IO.Path]::GetFileName(([uri]$url).AbsolutePath)
     $path = Join-Path C:\scan-updates $name
+    $expected = [regex]::Match($name, '_([0-9a-fA-F]{40})\.\w+$').Groups[1].Value.ToLower()
     Write-Log "downloading $name"
-    $started = Get-Date
-    for ($attempt = 1; $attempt -le 5; $attempt++) {
-        # curl's own retries don't cover a transfer cut off partway (error 18), so that resumes the partial file (-C -) here
-        & curl.exe -fsSL --retry 5 --retry-delay 5 -C - -o $path $url
-        if ($LASTEXITCODE -eq 0) { break }
-        Write-Log "the download stopped (curl $LASTEXITCODE); resuming it"
-        Start-Sleep -Seconds 10
+    for ($download = 1; ; $download++) {
+        $started = Get-Date
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+            # curl's own retries don't cover a transfer cut off partway (error 18), so that resumes the partial file (-C -) here
+            & curl.exe -fsSL --retry 5 --retry-delay 5 -C - -o $path $url
+            if ($LASTEXITCODE -eq 0) { break }
+            Write-Log "the download stopped (curl $LASTEXITCODE); resuming it"
+            Start-Sleep -Seconds 10
+        }
+        if ($LASTEXITCODE -ne 0) { Write-Result "download failed (curl $LASTEXITCODE): $url"; return }
+        $seconds = [math]::Max(((Get-Date) - $started).TotalSeconds, 0.01)
+        $sha1 = (Get-FileHash $path -Algorithm SHA1).Hash.ToLower()
+        if (-not $expected -or $sha1 -eq $expected) { break }
+        $wrong = "the download is {0:N0} bytes with SHA-1 {1}, not the file its name gives" -f (Get-Item $path).Length, $sha1
+        Remove-Item $path
+        if ($download -ge 3) { Write-Result "${wrong}: $url"; return }
+        Write-Log "$wrong; downloading it again in two minutes"
+        Start-Sleep -Seconds 120
     }
-    if ($LASTEXITCODE -ne 0) { Write-Result "download failed (curl $LASTEXITCODE): $url"; return }
-    $seconds = [math]::Max(((Get-Date) - $started).TotalSeconds, 0.01)
     Write-Log ("downloaded {0}: {1:N1} MB in {2:N1} s ({3:N1} MB/s)" -f $name, ((Get-Item $path).Length / 1MB), $seconds, ((Get-Item $path).Length / 1MB / $seconds))
 }
 $target = Get-ChildItem C:\scan-updates -Filter '*-__KB__-*.msu' | Select-Object -First 1
