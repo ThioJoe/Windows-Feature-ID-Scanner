@@ -199,6 +199,11 @@ function Search-UpdateCatalog([string]$query) {
     # The same requests the Microsoft Update Catalog website makes (see Install-Store-Apps.ps1 in ThioJoe/Windows-Sandbox-Tools)
     $html = (Invoke-WebRequest -Uri "https://www.catalog.update.microsoft.com/Search.aspx?q=$([uri]::EscapeDataString($query))" -UseBasicParsing -Headers @{ 'Accept-Language' = 'en-US' }).Content
     $table = [regex]::Match($html, '(?s)<table[^>]*id="ctl00_catalogBody_updateMatches"[^>]*>(.*?)</table>').Groups[1].Value
+    # A search that finds nothing says so; a page with neither is the catalog's error page ("The website has encountered a problem")
+    if (-not $table -and $html -notmatch 'id="ctl00_catalogBody_noResults"') {
+        $number = [regex]::Match($html, 'Error number:\s*</span>\s*([0-9A-Fa-f]{8})').Groups[1].Value
+        throw "The Microsoft Update Catalog's search gave an error page$(if ($number) { " (error number $number)" })"
+    }
     foreach ($row in [regex]::Matches($table, '(?s)<tr[^>]*>(.*?)</tr>')) {
         if ($row.Value -match 'id="headerRow"') { continue }
         $cells = @([regex]::Matches($row.Groups[1].Value, '(?s)<td[^>]*>(.*?)</td>') | ForEach-Object {
@@ -216,24 +221,32 @@ function Get-UpdateCatalogLinks([string]$updateId) {
 
 function Get-CumulativeUpdate {
     # The download links of the target cumulative update's files. The same files serve 24H2, 25H2 and 26H2; take the entry for the target version.
-    # The catalog's search can leave an entry out for a while (a 25H2 scan twice found no entry for KB5132057, while the 26H2 scan started at
-    # the same time found its own), so it's asked again, and from the second time on another version's entry for the update will do.
+    # The catalog's search can leave an entry out for a while: a 25H2 scan twice found no entry for KB5132057, while the 26H2 scan started at
+    # the same time found its own, and on December 12, 2026 a 25H2 scan's search found no x64 entry for KB5143899 of any version for five
+    # minutes, while the 24H2 and 26H2 scans started with it found theirs; a 26H1 scan's found none for KB5143578 for five minutes the day
+    # before. So the catalog is asked again, every two minutes for half an hour, and from the second time on another version's entry for
+    # the update will do.
+    $deadline = (Get-Date).AddMinutes(30)
     for ($attempt = 1; ; $attempt++) {
-        $found = @(Search-UpdateCatalog $Kb | Where-Object { $_.Title -match 'x64-based' })
-        $entry = $found | Where-Object { $_.Title -match "version $Version" } | Select-Object -First 1
-        if (-not $entry -and $attempt -ge 2) {
-            $entry = $found | Where-Object { $_.Title -match 'version (24H2|25H2|26H2)\b' } | Select-Object -First 1
-            if ($entry) { Log "The Microsoft Update Catalog's search has no x64 $Version entry for $Kb; its files are the same as this one's" }
-        }
-        if ($entry -or $attempt -ge 5) { break }
-        Log "The Microsoft Update Catalog's search has no x64 $Version entry for $Kb; asking again in a minute"
-        Start-Sleep -Seconds 60
+        $urls = @()
+        try {
+            $results = @(Search-UpdateCatalog $Kb)
+            $found = @($results | Where-Object { $_.Title -match 'x64-based' })
+            $entry = $found | Where-Object { $_.Title -match "version $Version" } | Select-Object -First 1
+            if (-not $entry -and $attempt -ge 2) {
+                $entry = $found | Where-Object { $_.Title -match 'version (24H2|25H2|26H2)\b' } | Select-Object -First 1
+                if ($entry) { Log "The Microsoft Update Catalog's search has no x64 $Version entry for $Kb; its files are the same as this one's" }
+            }
+            # Since 24H2, a cumulative update can come with "checkpoint" updates that have to be installed first; the download dialog lists them all
+            if ($entry) { $urls = @(Get-UpdateCatalogLinks $entry.Id) }
+            $why = if ($entry) { "the download dialog of $($entry.Title) lists no files" } elseif ($results) { "its search found only: $(@($results | ForEach-Object { $_.Title }) -join '; ')" } else { 'its search found nothing' }
+        } catch { $why = $_.Exception.Message }
+        if ($urls -or (Get-Date) -ge $deadline) { break }
+        Log "The Microsoft Update Catalog gave no x64 $Version entry for $Kb ($why); asking again in two minutes"
+        Start-Sleep -Seconds 120
     }
-    if (-not $entry) { throw "No x64 $Version entry for $Kb in the Microsoft Update Catalog" }
+    if (-not $urls) { throw "No x64 $Version entry for $Kb in the Microsoft Update Catalog in half an hour ($why)" }
     Log "Update: $($entry.Title)"
-    # Since 24H2, a cumulative update can come with "checkpoint" updates that have to be installed first; the download dialog lists them all
-    $urls = @(Get-UpdateCatalogLinks $entry.Id)
-    if (-not $urls) { throw "The Microsoft Update Catalog lists no files for $Kb" }
     foreach ($url in $urls) {
         if ($url -notmatch '^https?://[A-Za-z0-9./_-]+$') { throw "Unexpected download link: $url" }
         Log "File: $url"

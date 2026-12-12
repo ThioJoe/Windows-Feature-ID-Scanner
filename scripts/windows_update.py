@@ -479,7 +479,10 @@ def download(client, update, files, folder):
     """Downloads the files into folder, each checked against its SHA-256. A file that's there already and matches is kept. Links are
     asked for again when a download fails, since they expire. A download that ends before the whole file has come (a server can close
     the connection early, which urllib doesn't count as an error) is resumed from where it stopped, and a download that fails waits
-    longer each time before it's tried again: Windows Update's servers have sent a file short several times in a row."""
+    longer each time before it's tried again: Windows Update's servers have sent a file short several times in a row. A file is given up
+    on after 8 tries in a row that bring none of it; a try that brings some doesn't count (on December 12, 2026 the 26H1 image's
+    SenseClient FoD cab came in pieces of 2 to 19 MB over five minutes, with up to four tries in a row bringing nothing, and 8 tries in
+    all ran out at 29 MB of its 71)."""
     os.makedirs(folder, exist_ok=True)
     links = {}
     for f in sorted(files, key=lambda f: f['size']):  # Smallest first: their links expire soonest
@@ -487,11 +490,13 @@ def download(client, update, files, folder):
         if os.path.exists(path) and os.path.getsize(path) == f['size'] and sha256_of(path) == f['sha256']:
             log(f"{f['name']}: already downloaded")
             continue
-        for attempt in range(8):
+        attempt = fruitless = 0  # fruitless: the tries in a row that brought none of the file
+        while fruitless < 8:
             if attempt:
-                time.sleep(10 * attempt)
+                time.sleep(10 * max(fruitless, 1))
             if attempt or link_expiry(links.get(f['sha1'])) < time.time() + 60:
                 links = {g['sha1']: g['url'] for g in with_links(client, update, files)}
+            attempt += 1
             url = links[f['sha1']]
             done = os.path.getsize(path) if os.path.exists(path) else 0
             if done >= f['size']:
@@ -509,10 +514,12 @@ def download(client, update, files, folder):
                         out.write(chunk)
             except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
                 log(f"the download stopped ({e}); trying again")
+                fruitless = 0 if os.path.exists(path) and os.path.getsize(path) > done else fruitless + 1
                 continue
             size = os.path.getsize(path)
             if size == f['size'] and sha256_of(path) == f['sha256']:
                 break
+            fruitless = 0 if done < size < f['size'] else fruitless + 1
             if size < f['size']:
                 log(f"the download of {f['name']} ended at byte {size:,} ({answer}); resuming it")
             else:
