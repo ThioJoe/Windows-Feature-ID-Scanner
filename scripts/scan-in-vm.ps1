@@ -242,10 +242,10 @@ function Get-CumulativeUpdate {
             $why = if ($entry) { "the download dialog of $($entry.Title) lists no files" } elseif ($results) { "its search found only: $(@($results | ForEach-Object { $_.Title }) -join '; ')" } else { 'its search found nothing' }
         } catch { $why = $_.Exception.Message }
         if ($urls -or (Get-Date) -ge $deadline) { break }
-        Log "The Microsoft Update Catalog gave no x64 $Version entry for $Kb ($why); asking again in two minutes"
+        Log "The Microsoft Update Catalog didn't give the x64 $Version update $Kb ($why); asking again in two minutes"
         Start-Sleep -Seconds 120
     }
-    if (-not $urls) { throw "No x64 $Version entry for $Kb in the Microsoft Update Catalog in half an hour ($why)" }
+    if (-not $urls) { throw "The Microsoft Update Catalog didn't give the x64 $Version update $Kb in half an hour ($why)" }
     Log "Update: $($entry.Title)"
     foreach ($url in $urls) {
         if ($url -notmatch '^https?://[A-Za-z0-9./_-]+$') { throw "Unexpected download link: $url" }
