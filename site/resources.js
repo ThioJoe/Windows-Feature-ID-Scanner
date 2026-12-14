@@ -73,15 +73,25 @@ const lightImage = (kind, hash) => Boolean(imageInfo.light[kind] && imageInfo.li
 // What a file is matched across builds by: its path in lower case (Windows doesn't tell paths apart by case), without what changes in
 // folder names when what's in them is updated: the hash a driver package's folder in the driver store is named with
 // (ntprint.inf_amd64_6fe9a2a3d1e1d2f8), and the version the Windows Security platform's and the servicing stack's folders are named with;
-// and without the part of a user's SID that each installation makes at random, which the user's scheduled tasks are named with
-// (OneDrive Reporting Task-S-1-5-21-3232315755-792266115-1101815571-1000), and the ID Edge's updater names its tasks with
+// without the version a servicing package's manifest is named with (…~amd64~~10.0.28000.3784.mum), which each update that changes the
+// package changes; and without the part of a user's SID that each installation makes at random, which the user's scheduled tasks are
+// named with (OneDrive Reporting Task-S-1-5-21-3232315755-792266115-1101815571-1000), and the ID Edge's updater names its tasks with
 const userSid = (s) => s.replace(/(s-1-5-21)-\d+-\d+-\d+(?=-\d+)/gi, '$1-*');
 const fileKey = (path) => userSid(path.toLowerCase()
-  .replace(/^(windows\\system32\\tasks\\microsoftedgeupdatetaskmachine(?:core|ua))\{[0-9a-f-]+\}$/, '$1')
+  .replace(/^(windows\\system32\\tasks\\microsoftedgeupdatetask(?:machine|user[^\\{]*?)(?:core|ua))\{[0-9a-f-]+\}$/, '$1')
   .replace(/^(windows\\system32\\driverstore\\filerepository\\[^\\]+?)_[0-9a-f]{16}(?=\\|\.ini$)/, '$1')
-  .replace(/^(windows\\system32\\securityhealth|windows\\servicing\\version)\\\d+\.\d+\.\d+\.\d+[^\\]*(?=\\)/, '$1\\*'));
-// (The whole path where another path has the same key already: two versions of a driver package)
-const setByFileKey = (map, path, value) => { const k = fileKey(path); map.set(map.has(k) ? path.toLowerCase() : k, value); };
+  .replace(/^(windows\\system32\\securityhealth|windows\\servicing\\version)\\\d+\.\d+\.\d+\.\d+[^\\]*(?=\\)/, '$1\\*')
+  .replace(/^(windows\\servicing\\packages\\[^\\]+~)\d+(?:\.\d+)+(?=\.mum$)/, '$1*'));
+// A servicing package manifest's version, in a form that sorts as the version does
+const manifestVersion = (path) => ((path.match(/~(\d+(?:\.\d+)+)\.mum$/i) || [])[1] || '').split('.').map((x) => x.padStart(10, '0')).join('.');
+// (The whole path where another path has the same key already: two versions of a driver package; of a package's manifests, the newest
+// has the key, as those of the versions an update replaced stay until Windows cleans them up)
+const setByFileKey = (map, path, value) => {
+  const k = fileKey(path), other = map.get(k);
+  if (!other) map.set(k, value);
+  else if (/~\*\.mum$/.test(k) && manifestVersion(path) > manifestVersion(other.path)) map.set(other.path.toLowerCase(), other).set(k, value);
+  else map.set(path.toLowerCase(), value);
+};
 
 // files.csv.gz: path, size, hash (a path with a comma or quote is quoted, as Python's csv module writes it). Keyed by fileKey().
 function parseFileList(text) {
@@ -274,11 +284,44 @@ function fileGroup(path) {
   return 'Shell UI files';
 }
 
-// Folders of apps that update themselves (Edge, Copilot, the Store's apps), and Windows' temporary folder (SystemTemp, whose folders are
-// named at random): what they hold depends on when the build's VM ran, not on the build
+// Folders of apps that update themselves (Edge, Copilot, the Store's apps, OneDrive where it's installed for all users, as in 26H1, and
+// Gaming Services, which the Xbox app installs), of the Windows Security platform, which Windows Update updates on its own schedule (the
+// same update left 26200.10251 and 26300.10251 with different versions of it), and Windows' temporary folder (SystemTemp, whose folders
+// are named at random): what they hold depends on when the build's VM ran, not on the build
 const SELF_UPDATING = ['program files (x86)\\microsoft\\edge', 'program files (x86)\\microsoft\\copilot\\', 'program files (x86)\\microsoft\\temp\\', 'program files\\windowsapps\\',
-  'windows\\systemtemp\\'];
-const selfUpdating = (key) => SELF_UPDATING.some((s) => key.startsWith(s));
+  'windows\\systemtemp\\', 'program files\\microsoft onedrive\\', 'program files\\microsoft gameinput\\', 'program files\\xboxservice\\', 'windows\\system32\\securityhealth\\'];
+// What Gaming Services and Defender's platform updates put in System32 and the driver store (Gaming Services' are the same files in every
+// build scanned since November 26, of every version, and in none scanned before; MpSigStub.exe is in some builds of a version and not in
+// others, and drivers\wd and the ConfigDefender modules are in 28000.3620 only)
+const SELF_UPDATING_FILES = new RegExp([
+  /^windows\\(system32|syswow64)\\(game(confighelper|launchhelper|platformservices)\.dll|gamingservicesproxy_\d+\.dll|gamingtcuihelpers\.dll|xgame(runtime\.dll|control\.exe|helper\.exe)|gameinputredist\.dll|syntheticgamepad\.dll)$/,
+  /^windows\\system32\\driverstore\\filerepository\\(gameflt|xvdd|synthgpdriver|xboxsyntheticdeviceext|xboxwirelessaccessorydriver)\.inf_/,
+  /^windows\\system32\\(mpsigstub\.exe$|drivers\\wd\\|windowspowershell\\v1\.0\\modules\\configdefender(performance)?\\)/].map((r) => r.source).join('|'));
+// Files Windows makes or rewrites as it runs, which differ between any two installations: caches (.NET's native images, the merged
+// resource cache, precompiled INFs, the font and theme caches, the print spooler's driver cabinets and queue folders, compatibility
+// databases named with the time they were made or downloaded as Windows runs), logs and traces, registry hives and databases
+// (Windows\appcompat's, WMI's, the licensing store's, ...), the SYSTEM account's DPAPI keys, and state such as the driver store's .ini
+// files, OEM INFs (numbered in the order drivers were installed) and the edition matrix; the records of which updates were installed
+// (the package catalogs, which CatRoot has copies of, the servicing sessions, the cumulative update's compressed manifests, and the
+// manifests of packages named for an update, or of versions a newer one replaced); and the tasks SoftLanding makes for the content
+// Windows downloads for it, named with a random ID
+const FILE_STATE = new RegExp([
+  /^windows\\assembly\\nativeimages_|^windows\\rescache\\|\.pnf$|^windows\\system32\\fntcache\.dat$|^windows\\fonts\\staticcache\.dat$/,
+  /^windows\\resources\\themes\\[^\\]+\\vscache\\|^windows\\system32\\spool\\(drivers\\[^\\]+\\pcc|v4dirs)\\|^windows\\system32\\old[0-9a-f]+\.tmp$/,
+  /^windows\\apppatch\\(mergesdbfilessource\\|[0-9a-f]{16}\.[^\\]+\.sdb$|directxapps\.sdb$)|^windows\\microsoft\.net\\framework(64)?\\v[^\\]+\\fxupdate\.dat$/,
+  /\.(log\d?|etl|blf|regtrans-ms|crmlog)$|^windows\\system32\\(sleepstudy|wdi)\\|^windows\\debug\\|^windows\\servicing\\sessions\\/,
+  /^windows\\appcompat\\|^windows\\system32\\wbem\\(repository|autorecover)\\|^windows\\system32\\smi\\store\\|^windows\\system32\\spp\\store(_test)?\\/,
+  /^windows\\security\\database\\|^windows\\servicestate\\|^windows\\system32\\(applocker|winbiodatabase|microsoft\\protect|grouppolicy(users)?|ras\\sstpproxy|sysprep\\actionfiles)\\/,
+  /^windows\\bootstat\.dat$|^windows\\system32\\recovery\\reagent\.xml$|^windows\\system32\\driverstore\\filerepository\\[^\\]+\.ini$|^windows\\inf\\oem\d+\.inf$/,
+  /^windows\\servicing\\editions\\editionmatrix\.xml$|^windows\\system32\\[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  /^windows\\system32\\catroot\\|^windows\\servicing\\(mumx\\|packages\\[^\\]+\.cat$|packages\\[^\\]+~\d+(\.\d+)+\.mum$)/,
+  /^windows\\servicing\\packages\\(package_(\d+_)?for_|(shared|wrapper)-[0-9a-f]{64}~|[^\\~]*-ekb(-wrapper)?-package~)/,
+  /^windows\\system32\\tasks\\softlanding\\[^\\]+\\[^\\]+-\{[0-9a-f-]{36}\}$/].map((r) => r.source).join('|'));
+const notCompared = (key) => SELF_UPDATING.some((s) => key.startsWith(s)) || SELF_UPDATING_FILES.test(key) || FILE_STATE.test(key);
+// (A package's manifest, matched by the package's name: only whether it's there is compared. What's read from it is its release type,
+// which Windows rewrites in the manifests of the optional features an update services to that update's: 91 went from Security Update in
+// 28000.3782 to Update in 28000.3784)
+const packageManifest = (key) => /^windows\\servicing\\packages\\[^\\]+~\*\.mum$/.test(key);
 // Windows\SystemApps\Shared\<name>\<hash>\: copies of the system apps' files, in folders named with a hash that changes when the file does.
 // Compared by path, a changed file there would be listed as removed and added again, so a copy is left out where the same build has the
 // same file (the same hash) at another path, where it's compared. sharedCopies(): that test for one build's [key, hash] pairs.
@@ -319,12 +362,12 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const copyA = sharedCopies([...fa].map(([k, f]) => [k, f.hash])), copyB = sharedCopies([...fb].map(([k, f]) => [k, f.hash]));
   const changes = [];
   for (const [k, n] of fb) {
-    if (copyB(k, n.hash) || selfUpdating(k)) continue;
+    if (copyB(k, n.hash) || notCompared(k)) continue;
     const o = fa.get(k);
     if (!o) changes.push({ path: n.path, change: 'added', old: null, new: ib.entries[n.hash] });
-    else if (!sameHash(o.hash, n.hash)) changes.push({ path: n.path, change: 'changed', old: ia.entries[o.hash], new: ib.entries[n.hash] });
+    else if (!sameHash(o.hash, n.hash) && !packageManifest(k)) changes.push({ path: n.path, change: 'changed', old: ia.entries[o.hash], new: ib.entries[n.hash] });
   }
-  for (const [k, o] of fa) if (!fb.has(k) && !copyA(k, o.hash) && !selfUpdating(k)) changes.push({ path: o.path, change: 'removed', old: ia.entries[o.hash], new: null });
+  for (const [k, o] of fa) if (!fb.has(k) && !copyA(k, o.hash) && !notCompared(k)) changes.push({ path: o.path, change: 'removed', old: ia.entries[o.hash], new: null });
   const partOf = (entry, part) => (entry && entry.d && entry.d[part]) || null;
   const partChanged = (c, part) => partOf(c.old, part) !== partOf(c.new, part);
   const loadBoth = (c, part) => Promise.all([partOf(c.old, part), partOf(c.new, part)].map((h) => (h ? loadPart(h) : null)));
@@ -857,15 +900,17 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     if (!isCurrent()) return;
     const rows = [];
     const copyA = sharedCopies([...la].map(([k, f]) => [k, f.hash])), copyB = sharedCopies([...lb].map(([k, f]) => [k, f.hash]));
-    for (const [k, f] of lb) if (!la.has(k) && !selfUpdating(k) && !copyB(k, f.hash)) rows.push({ change: 'added', path: f.path, size: f.size });
-    for (const [k, f] of la) if (!lb.has(k) && !selfUpdating(k) && !copyA(k, f.hash)) rows.push({ change: 'removed', path: f.path, size: f.size });
+    for (const [k, f] of lb) if (!la.has(k) && !notCompared(k) && !copyB(k, f.hash)) rows.push({ change: 'added', path: f.path, size: f.size });
+    for (const [k, f] of la) if (!lb.has(k) && !notCompared(k) && !copyA(k, f.hash)) rows.push({ change: 'removed', path: f.path, size: f.size });
     let changed = 0;
-    for (const [k, f] of lb) if (la.has(k) && !sameHash(la.get(k).hash, f.hash) && !selfUpdating(k) && !copyB(k, f.hash)) changed++;
+    for (const [k, f] of lb) if (la.has(k) && !sameHash(la.get(k).hash, f.hash) && !notCompared(k) && !packageManifest(k) && !copyB(k, f.hash)) changed++;
     const shown = rows.filter((r) => matchesQ(r.path));
     shown.forEach((r, i) => { r.id = i; });
     allSec.querySelector('.count').innerHTML = `<span class="added">${fmt(shown.filter((r) => r.change === 'added').length)} added</span>, ` +
       `<span class="removed">${fmt(shown.filter((r) => r.change === 'removed').length)} removed</span> (and ${fmt(changed)} changed)`;
-    allSec.insertAdjacentHTML('beforeend', '<p class="muted">Not counted: Edge, Copilot and the Store\'s apps (Program Files\\WindowsApps), which update themselves, so what they have depends on when the build was scanned; and the copies of the system apps\' files in Windows\\SystemApps\\Shared, whose folders are named with a hash that changes when the file does, where the build has the same file at another path.</p>');
+    allSec.insertAdjacentHTML('beforeend', '<p class="muted">Not counted: the apps that update themselves (Edge, Copilot, the Store\'s apps in Program Files\\WindowsApps, OneDrive and Gaming Services) and the Windows Security and Defender platform, so what they have depends on when the build was scanned; ' +
+      'what Windows makes as it runs: caches (.NET\'s native images in Windows\\assembly, Windows\\rescache, precompiled INFs), logs and traces, registry hives and databases (such as Windows\\appcompat\'s), and the records of which updates were installed (package catalogs, also in CatRoot, servicing sessions, and the manifests of packages named for an update); ' +
+      'and the copies of the system apps\' files in Windows\\SystemApps\\Shared, whose folders are named with a hash that changes when the file does, where the build has the same file at another path. A servicing package\'s manifest is matched by the package\'s name, without its version.</p>');
     renderTable(allSec, shown, [changeColumn,
       { title: 'Path', value: (r) => r.path, html: (r) => `<span class="res-path">${esc(r.path)}</span>`, cls: 'sgm' },
       { title: 'Size', value: (r) => (r.size === '' ? null : Number(r.size)), html: (r) => (r.size === '' ? '' : fmt(r.size)), cls: 'mods' }]);
