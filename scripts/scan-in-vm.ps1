@@ -1761,6 +1761,10 @@ function Invoke-ResourceScan([string]$build) {
     } catch {
         if ($ResourcesOnly) { throw }
         Log "No resource data for this build: $($_.Exception.Message)"
+        # (Also on the run's page. The step ends with the exit code of the last program it ran, scan-resources.py's, which would fail the
+        # job and lose the build's other data with it, as it did 29728.1002's on December 15)
+        Write-Host "::warning::No resource data for ${build}: $($_.Exception.Message)"
+        $global:LASTEXITCODE = 0
     }
 }
 

@@ -2676,6 +2676,44 @@ def _work(task):
     sizes = _store.bytes - before[1]
     return rel, hash_, entry, error, counts, sizes
 
+def _work_group(tasks):
+    return [_work(task) for task in tasks]
+
+def read_in_workers(tasks, workers, initargs, group=16):
+    """_work's result for each task, in order, from worker processes. A worker process that stops (a crash no Python exception reports,
+    such as Windows failing a read from a memory-mapped file) stops them all, as it stopped 29728.1002's scan, which lost all its resource
+    data: the files not read yet are then read again, the first group of them a file at a time, each in a process of its own, so that
+    only a file whose reading stops its process has an error"""
+    import concurrent.futures
+    from concurrent.futures.process import BrokenProcessPool
+    groups = [tasks[i:i + group] for i in range(0, len(tasks), group)]
+    start, stopped = 0, 0
+    while start < len(groups):
+        with concurrent.futures.ProcessPoolExecutor(workers, initializer=_init_worker, initargs=initargs) as executor:
+            futures = [executor.submit(_work_group, g) for g in groups[start:]]
+            try:
+                for future in futures:
+                    results = future.result()
+                    start += 1
+                    yield from results
+                return
+            except BrokenProcessPool:
+                pass
+        log('A worker process stopped: reading again the %d files not read yet, the first %d (from %s) a file at a time'
+            % (sum(len(g) for g in groups[start:]), len(groups[start]), groups[start][0][1]))
+        for task in groups[start]:
+            with concurrent.futures.ProcessPoolExecutor(1, initializer=_init_worker, initargs=initargs) as executor:
+                try:
+                    result = executor.submit(_work, task).result()
+                except BrokenProcessPool:
+                    stopped += 1
+                    log('%s: the process reading it stopped' % task[1])
+                    if stopped > 20:  # (Not a file's problem)
+                        raise
+                    result = task[1], None, None, 'the process reading it stopped', collections.Counter(), collections.Counter()
+            yield result
+        start += 1
+
 def executor_map(function, items, workers):
     if workers > 1 and len(items) > 100:
         import concurrent.futures
@@ -2714,12 +2752,9 @@ def main():
     counts, sizes = collections.Counter(), collections.Counter()
     done = 0
     if args.workers > 1:
-        import concurrent.futures
-        executor = concurrent.futures.ProcessPoolExecutor(args.workers, initializer=_init_worker, initargs=(args.out, known, scanned_at))
-        results = executor.map(_work, tasks, chunksize=16)
+        results = read_in_workers(tasks, args.workers, (args.out, known, scanned_at))
     else:
         _init_worker(args.out, known, scanned_at)
-        executor = None
         results = map(_work, tasks)
     for rel, hash_, entry, error, c, s in results:
         done += 1
@@ -2732,8 +2767,6 @@ def main():
         sizes.update(s)
         if done % 2000 == 0:
             log('%d of %d files read' % (done, len(tasks)))
-    if executor:
-        executor.shutdown()
     store = Store(args.out, known)
     registry = read_registry(args.hives or os.path.join(args.root, 'Windows', 'System32', 'config'), store)
 
