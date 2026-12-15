@@ -1099,8 +1099,10 @@ function Add-InsiderApps($image, [string]$winRoot) {
     }
     Log "Provisioned $($done.Count) of $($apps.Count) apps$(if ($failed) { "; not: $($failed -join ', ')" })"
     # (Apps from another channel's build, for a released build's image ($ImageChannels): which build, and the edition's apps it doesn't have)
-    Save-Report 'insider-apps.json' @{ provisioned = $done; failed = $failed; missing = @($image.apps.missing | Where-Object { $_ })
-                                       from = $(if ($image.apps.channel) { "the build Windows Update gives the $($image.apps.channel) channel, $($image.apps.build)" }) }
+    # (from only then: Windows PowerShell writes an empty $() as {}, which Add-ScanNotes took for a build's name)
+    $report = @{ provisioned = $done; failed = $failed; missing = @($image.apps.missing | Where-Object { $_ }) }
+    if ($image.apps.channel) { $report.from = "the build Windows Update gives the $($image.apps.channel) channel, $($image.apps.build)" }
+    Save-Report 'insider-apps.json' $report
 }
 
 function Install-InsiderBuild {
@@ -1256,7 +1258,8 @@ function Add-ScanNotes {
         $r = Get-Content $apps -Raw | ConvertFrom-Json
         $left = @(@($r.failed) | Where-Object { $_ })
         if ($left) { $notes += "Apps that come with the build that couldn't be provisioned: $($left -join '; ')" }
-        if ($r.from) { $notes += "The apps that come with Windows were provisioned from $($r.from), since the released build's update has none, then updated by the Microsoft Store" }
+        # (Only a build's name: an Insider build's own apps were written as {} until December 2026)
+        if ($r.from -is [string] -and $r.from) { $notes += "The apps that come with Windows were provisioned from $($r.from), since the released build's update has none, then updated by the Microsoft Store" }
         $missing = @(@($r.missing) | Where-Object { $_ })
         if ($missing) { $notes += "Apps the edition comes with that weren't provisioned, since that build doesn't have them: $($missing -join '; ')" }
     }
