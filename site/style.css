@@ -153,7 +153,7 @@ details.section details.section > .section-head, details.section > div.section-h
 
 /* A section's figures under its heading, each a label and its value (app.js figures); an info icon after a heading's count, in a tag or
    after the figures (noteIcon); and the subsections with nothing to list, as tags in one box after the others (tagBox) */
-.figures { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin: 8px 0 0; }
+.figures { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin: 8px 0 0; padding-left: 22px; }  /* (In line with the heading's text, after its arrow and the gap) */
 .figures b { margin-right: 3px; color: var(--muted); font-weight: 600; }
 .figures .changed { color: var(--changed); }
 .figures .added { color: var(--added); }
