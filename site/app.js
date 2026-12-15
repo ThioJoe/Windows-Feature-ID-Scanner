@@ -57,6 +57,42 @@ function section(container, id, level, cls, headingHtml, hasContent = true) {
   return d;
 }
 
+// An info icon with a note (its data-tip, which showTip shows: text whose lines that start with "• " or "◦ " are bullet points)
+const noteIcon = (text) => (text ? ` <span class="note-icon" data-tip="${esc(text)}" aria-label="${esc(text)}" role="img">${INFO_ICON}</span>` : '');
+
+// A line of figures under a section's heading, each [label (HTML), value (HTML), class], with a note in an info icon at its end
+function figures(container, items, note) {
+  container.insertAdjacentHTML('beforeend', `<p class="figures">${items.map(([label, value, cls]) =>
+    `<span${cls ? ` class="${cls}"` : ''}><b>${label}</b> ${value}</span>`).join('')}${noteIcon(note)}</p>`);
+}
+
+// A box of tags after a label, at the end of a section, for its subsections with nothing to list. add() gives a tag in the box, in the
+// order it's asked for, hidden (and the box with it) until it's shown with show(html, note).
+function tagBox(container, label) {
+  const el = document.createElement('div');
+  el.className = 'tag-box';
+  el.hidden = true;
+  el.innerHTML = `<span class="tag-box-label">${esc(label)}</span>`;
+  container.appendChild(el);
+  return {
+    el,
+    add() {
+      const tag = document.createElement('span');
+      tag.className = 'tag';
+      tag.hidden = true;
+      el.appendChild(tag);
+      return {
+        show(html, note) {
+          tag.innerHTML = html + noteIcon(note);
+          tag.hidden = false;
+          el.hidden = false;
+        },
+        remove: () => tag.remove(),
+      };
+    },
+  };
+}
+
 async function getJson(path, root = DATA) {
   const res = await fetch(root + path, { cache: 'no-cache' });
   if (!res.ok) throw new Error(path + ': HTTP ' + res.status);
@@ -975,8 +1011,8 @@ async function copyIds(button) {
 
 // An info icon's note (its data-tip): shown while the pointer is over the icon or the note, and from a click or tap on the icon until the
 // next one elsewhere. (A title attribute's tooltip only shows on hover, hides when the pointer moves or clicks, and never shows on a touch
-// screen.) A line that starts with "• " is a bullet point. A hover shows it after a moment, so moving across a column of icons doesn't
-// flash each one's note.
+// screen.) A line that starts with "• " is a bullet point, one with "◦ " a point under the one before it, and one that ends with a colon a
+// heading. A hover shows it after a moment, so moving across a column of icons doesn't flash each one's note.
 const tip = { el: null, target: null, pinned: false, timer: 0, pending: null, showTimer: 0 };
 
 function showTip(target, pinned) {
@@ -994,7 +1030,8 @@ function showTip(target, pinned) {
   tip.target = target;
   tip.pinned = pinned;
   tip.el.classList.toggle('tip-path', 'tipPath' in target.dataset);
-  tip.el.innerHTML = target.dataset.tip.split('\n').map((line) => `<div${line.startsWith('• ') ? ' class="tip-bullet"' : ''}>${esc(line)}</div>`).join('');
+  const lineClass = (line) => (line.startsWith('• ') ? 'tip-bullet' : line.startsWith('◦ ') ? 'tip-bullet tip-sub' : line.endsWith(':') && !('tipPath' in target.dataset) ? 'tip-head' : '');
+  tip.el.innerHTML = target.dataset.tip.split('\n').map((line) => `<div${lineClass(line) ? ` class="${lineClass(line)}"` : ''}>${esc(line)}</div>`).join('');
   // Below the icon, or above it where there's no room below, and within the window (measured from the corner, at its full width)
   tip.el.style.left = tip.el.style.top = '0px';
   tip.el.hidden = false;
@@ -1132,6 +1169,8 @@ const SETTINGS_GATE = {
 // The statistics files of Super God Mode (https://github.com/ThioJoe/Windows-Super-God-Mode), with the columns that identify an entry
 // (key) and the columns its table shows (show: column names, or computed columns). A difference in any column counts as a change.
 // Settings_Index is the Settings app's search index (Settings_XML_Resolved.xml), which build-site-data.py turns into a table.
+// (The note of the tables of what the installed apps register, after the table's name)
+const APPS_NOTE = '• From the installed apps, so they also change with app updates';
 const SGM_TABLES = [
   { file: 'CLSID_Shell_Folders', title: 'Shell folders (CLSIDs)', key: ['CLSID'], show: ['CLSID', 'Name', 'NameSource'] },
   { file: 'Named_Shell_Folders', title: 'Named special folders', key: ['Name'], show: ['Name', 'RelativePath', 'ParentFolder'] },
@@ -1139,8 +1178,8 @@ const SGM_TABLES = [
   { file: 'MS_Settings', title: 'Settings pages', key: ['Full Setting Command'], show: ['Full Setting Command'] },
   { file: 'Settings_Index', title: 'Settings search entries', key: ['Entry'], show: ['Description', 'Page', SETTINGS_GATE] },
   { file: 'Deep_Links', title: 'Deep links', key: ['Description', 'Full Command'], show: ['Description', 'Full Command'] },
-  { file: 'URL_Protocols', title: 'URL protocols', key: ['Protocol'], show: ['Protocol', 'Name', 'Package AppName'] },
-  { file: 'Hidden_App_Links', title: 'Hidden app links', key: ['Full URL'], show: ['Full URL', 'Found in File'] },
+  { file: 'URL_Protocols', title: 'URL protocols', key: ['Protocol'], show: ['Protocol', 'Name', 'Package AppName'], note: APPS_NOTE },
+  { file: 'Hidden_App_Links', title: 'Hidden app links', key: ['Full URL'], show: ['Full URL', 'Found in File'], note: APPS_NOTE },
 ];
 const SGM_ORDER = { added: 0, removed: 1, changed: 2 };
 
@@ -1213,34 +1252,33 @@ const sgmDetail = async (r) => '<div class="sgm-entry">' + Object.keys(r.row).ma
 async function renderSgmCompare(out, a, b, q, isCurrent) {
   if (!sgmIndex) sgmIndex = await getJson('super-god-mode.json', DERIVED).catch(() => ({}));
   const runs = [sgmIndex[a.key], sgmIndex[b.key]];
-  let notes = [], data = null;
+  let error = '', data = null;
   const missing = [a, b].filter((x, i) => !runs[i] || runs[i].empty);
-  if (missing.length) {
-    notes = missing.map((x) => {
-      const run = sgmIndex[x.key];
-      return run && run.error ? `Super God Mode failed on ${esc(buildLabel(x))}: ${esc(run.error)}`
-        : `${esc(buildLabel(x))} has no Super God Mode statistics: it was scanned before they were collected.`;
-    });
-  } else {
+  if (!missing.length) {
     try {
       data = await Promise.all([loadSgm(a.key), loadSgm(b.key)]);
     } catch (e) {
-      notes = ['Could not load the Super God Mode statistics: ' + esc(e.message)];
+      error = 'Could not load the Super God Mode statistics: ' + esc(e.message);
     }
   }
   if (!isCurrent()) return;
   const box = section(out, 'compare:sgm', 'h2', '', 'Super God Mode Analysis');
-  const note = (html) => box.insertAdjacentHTML('beforeend', `<p class="muted">${html}</p>`);
-  if (!data) { notes.forEach(note); return; }
-  const sameVersion = runs[0].version === runs[1].version;
+  // (The builds without statistics: scanned before they were collected, or Super God Mode failed on them)
+  const failed = missing.filter((x) => sgmIndex[x.key] && sgmIndex[x.key].error), before = missing.filter((x) => !failed.includes(x));
+  if (before.length) figures(box, [['No Super God Mode statistics', before.map((x) => esc(buildLabel(x))).join(', ')]], '• Scanned before they were collected');
+  for (const x of failed) figures(box, [['Super God Mode failed', esc(buildLabel(x))]], `• ${sgmIndex[x.key].error}`);
+  if (error) box.insertAdjacentHTML('beforeend', `<p class="muted">${error}</p>`);
+  if (!data) return;
+  const sameVersion = runs[0].version === runs[1].version, sameUser = runs[0].user === runs[1].user;
   // Patch releases (1.2.x) don't change what Super God Mode finds; a new minor or major version (1.3) can
   const minor = (v) => String(v).split('.').slice(0, 2).join('.');
-  note(`The shortcuts and links <a href="https://github.com/ThioJoe/Windows-Super-God-Mode">Super God Mode</a> ` +
-    (sameVersion ? esc(runs[0].version) : `(${esc(runs[0].version)} on the old build, ${esc(runs[1].version)} on the new one)`) +
-    ' found in each build, run as the PC\'s user. URL protocols and hidden app links come from the installed apps, so they also change with ' +
-    'app updates.' + (runs[0].user !== runs[1].user ? ` These two runs were on different PCs (as ${esc(runs[0].user)} and ${esc(runs[1].user)}), ` +
-    'which have different apps.' : '') + (minor(runs[0].version) !== minor(runs[1].version)
-    ? ` ${esc(runs[0].version)} and ${esc(runs[1].version)} are different minor versions of Super God Mode, which can find different things.` : ''));
+  figures(box, [['<a href="https://github.com/ThioJoe/Windows-Super-God-Mode">Super God Mode</a>',
+    sameVersion ? esc(runs[0].version) : `${esc(runs[0].version)} → ${esc(runs[1].version)}`],
+  ...(sameUser ? [] : [['Run as', `${esc(runs[0].user)} → ${esc(runs[1].user)}`]])],
+  ['• The shortcuts and links it found in each build, run as the PC\'s user',
+    ...(sameUser ? [] : ['• Run on different PCs, which have different apps']),
+    ...(minor(runs[0].version) === minor(runs[1].version) ? [] : ['• Different minor versions of Super God Mode, which can find different things']),
+    'Compared without:', '• App packages\' versions and architectures in paths', '• User names in paths', '• The order of a value\'s parts'].join('\n'));
   const same = [], absent = [];
   // A column of a statistics file, or a computed one (SETTINGS_GATE), whose links lead into the build the entry is from
   const column = (c, i) => (typeof c === 'string'
@@ -1255,12 +1293,12 @@ async function renderSgmCompare(out, a, b, q, isCurrent) {
   for (const t of SGM_TABLES) {
     const tables = [data[0].tables[t.file], data[1].tables[t.file]];
     if (!tables[0] || !tables[1]) {
-      if (tables[0] || tables[1]) absent.push(esc(t.title));
+      if (tables[0] || tables[1]) absent.push(t);
       continue;
     }
     const { rows, count } = sgmDiff(t, tables[0], tables[1]);
-    if (!rows.length) { same.push(`${esc(t.title)} (${fmt(count)})`); continue; }
     const filtered = rows.filter((r) => !q || [r.row, r.old || {}].some((e) => Object.values(e).some((v) => v.toLowerCase().includes(q))));
+    if (!filtered.length) { same.push([t, count]); continue; }
     const counts = Object.keys(SGM_ORDER).map((c) => [c, filtered.filter((r) => r.change === c).length]).filter(([, n]) => n)
       .map(([c, n]) => `<span class="${c}">${n} ${c}</span>`).join(', ');
     // A changed entry names the columns that changed when the table doesn't show them
@@ -1268,17 +1306,17 @@ async function renderSgmCompare(out, a, b, q, isCurrent) {
     const changeCell = (r) => `<span class="chg ${r.change}">${r.change}</span>` +
       (r.change === 'changed' && r.cols.some((c) => !shown.has(c)) ? `<div class="chg-cols">${r.cols.filter((c) => !shown.has(c)).map(esc).join(', ')}</div>` : '');
     const sec = section(box, 'compare:sgm:' + t.file, 'h3', '',
-      `${esc(t.title)} <span class="count">${counts || '0'}${filtered.length !== rows.length ? ` of ${rows.length} differences` : ''}</span>`,
-      filtered.length > 0);
-    if (filtered.length) {
-      renderTable(sec, filtered, [
-        { title: 'Change', value: (r) => r.change, sortKey: (r) => SGM_ORDER[r.change], html: changeCell },
-        ...t.show.map(column),
-      ], undefined, sgmDetail);
-    }
+      `${esc(t.title)} <span class="count">${counts}${filtered.length !== rows.length ? ` of ${rows.length} differences` : ''}</span>${noteIcon(t.note)}`);
+    renderTable(sec, filtered, [
+      { title: 'Change', value: (r) => r.change, sortKey: (r) => SGM_ORDER[r.change], html: changeCell },
+      ...t.show.map(column),
+    ], undefined, sgmDetail);
   }
-  if (same.length) note('No differences in ' + same.join(', ') + '.');
-  if (absent.length) note(`Only one of the two builds' statistics has ${absent.join(', ')}.`);
+  // The tables with nothing to list (with how many entries each has), and those only one build's statistics have, as tags
+  const quiet = tagBox(box, q ? 'No matching changes' : 'No changes');
+  for (const [t, count] of same) quiet.add().show(`${esc(t.title)} (${fmt(count)})`, t.note);
+  const oneOnly = tagBox(box, 'In one build\'s statistics only');
+  for (const t of absent) oneOnly.add().show(esc(t.title), t.note);
 }
 
 // ---------------------------------------------------------------------------
@@ -1635,6 +1673,7 @@ async function init() {
     const t = e.target.closest('[data-tip]');
     if (!t) return;
     e.stopPropagation();
+    if (t.closest('summary')) e.preventDefault();  // (Not opening or closing the section whose heading it's in)
     if (t === tip.target && tip.pinned) hideTip();
     else showTip(t, true);
   }, true);

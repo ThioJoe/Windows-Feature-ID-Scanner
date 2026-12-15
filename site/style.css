@@ -151,6 +151,21 @@ summary.section-head::-webkit-details-marker { display: none; }
 summary.section-head:hover::before { border-color: var(--fg); }
 details.section details.section > .section-head, details.section > div.section-head { margin-top: 16px; }
 
+/* A section's figures under its heading, each a label and its value (app.js figures); an info icon after a heading's count, in a tag or
+   after the figures (noteIcon); and the subsections with nothing to list, as tags in one box after the others (tagBox) */
+.figures { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin: 8px 0 0; }
+.figures b { margin-right: 3px; color: var(--muted); font-weight: 600; }
+.figures .changed { color: var(--changed); }
+.figures .added { color: var(--added); }
+.figures .removed { color: var(--removed); }
+.note-icon { margin: 0 -2px 0 2px; padding: 2px; color: var(--muted); font-weight: normal; cursor: help; }
+.note-icon svg { width: 1.1em; height: 1.1em; vertical-align: -0.2em; }
+.note-icon:hover { color: var(--fg); }
+.tag-box { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 16px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.tag-box-label { margin-right: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.tag-box .tag { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.tag-box[hidden], .tag-box .tag[hidden] { display: none; }
+
 /* Super God Mode differences */
 .chg { padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font-size: 11px; text-transform: capitalize; white-space: nowrap; }
 .chg.added { color: var(--added); }
@@ -186,6 +201,11 @@ td.mods, td.store, td.seen { color: var(--muted); font-size: 12px; }
 .tip.tip-path { max-width: min(720px, calc(100vw - 16px)); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
 .tip-bullet { padding-left: .9em; text-indent: -.9em; }
 .tip-bullet + .tip-bullet { margin-top: 4px; }
+.tip-sub { margin-left: .9em; }
+.tip-bullet + .tip-sub { margin-top: 1px; }
+.tip-head { font-weight: 600; }
+.tip > div + .tip-head { margin-top: 8px; }
+.tip-head + .tip-bullet { margin-top: 2px; }
 td a { color: var(--accent); }
 td.last { border-bottom: none; }
 .unnamed { color: var(--muted); font-style: italic; }
