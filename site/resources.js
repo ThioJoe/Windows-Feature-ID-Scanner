@@ -425,10 +425,13 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const partChanged = (c, part) => partOf(c.old, part) !== partOf(c.new, part);
   const loadBoth = (c, part) => Promise.all([partOf(c.old, part), partOf(c.new, part)].map((h) => (h ? loadPart(h) : null)));
   const matchesQ = (...texts) => !q || texts.some((t) => t !== null && t !== undefined && String(t).toLowerCase().includes(q));
+  // (Changed is filled in once the tasks are compared, below)
   const changeCount = (change) => fmt(changes.filter((c) => c.change === change).length);
-  figures(box, [['Files read', `${fmt(fa.size)} → ${fmt(fb.size)}`], ['Changed', changeCount('changed'), 'changed'], ['Added', changeCount('added'), 'added'],
+  figures(box, [['Files read', `${fmt(fa.size)} → ${fmt(fb.size)}`], ['Changed', '…', 'changed'], ['Added', changeCount('added'), 'added'],
     ['Removed', changeCount('removed'), 'removed']], ['• Files read: the files the scan reads resource data from (All files lists every file)',
-    '• Changed, added and removed: of those, without what All files leaves out', '• Images and files load from the repository\'s assets branch'].join('\n'));
+    '• Changed, added and removed: of those, without what All files leaves out',
+    '• Not counted as changed: task files Windows wrote again with the same task, and other files made again with the same content, such as .winmd and .pri files',
+    '• Images and files load from the repository\'s assets branch'].join('\n'));
 
   // One subsection: its rows (a promise) in a table with these columns. Its place is kept in order while all the subsections load
   // at the same time. One with no rows is a tag instead, in a box after the others (quiet), in the same order. Its note (noteText, a
@@ -848,7 +851,8 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const IMAGE_FILE = /\.(png|jpe?g|gif|bmp|svg|ico|jxr|webp)$/i;
   const fileSort = (e) => (!e ? null : e.kind === 'image' || ['ico', 'cursor', 'ani'].includes(e.kind) || (e.file && IMAGE_FILE.test(e.file)) ? 'image' : e.file ? 'media' : 'other');
   const sortOf = (r) => fileSort(r.new) || fileSort(r.old);
-  const wholeRows = changes.filter((c) => ['image', 'file', 'ico', 'cursor', 'ani'].includes((c.new || c.old || {}).kind)).map((c) => ({ ...c, group: fileGroup(c.path) }));
+  const WHOLE = ['image', 'file', 'ico', 'cursor', 'ani'];
+  const wholeRows = changes.filter((c) => WHOLE.includes((c.new || c.old || {}).kind)).map((c) => ({ ...c, group: fileGroup(c.path) }));
   // The files a .pri file holds besides its strings, images and XAML pages (sounds, scripts, web pages), each [hash, size, path] (the
   // path of one that's stored: a sound, video or Lottie animation)
   const embeddedRows = Promise.all(changes.filter((c) => partChanged(c, 'files')).map(async (c) => {
@@ -973,6 +977,28 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     { title: 'Path', value: (r) => r.path, html: (r) => `<span class="res-path">${esc(r.path)}</span>`, cls: 'sgm' },
     { title: 'Size', value: (r) => sizeOf(r.new) ?? sizeOf(r.old), html: (r) => (r.change === 'changed' ? `${esc(sizeText(r.old))} → ${esc(sizeText(r.new))}` : esc(sizeText(r.new || r.old))), cls: 'mods' },
     { title: 'Read from it', value: readFrom, cls: 'mods' }], fileDetail);
+
+  // A changed file that nothing read from differs in (other than a whole file, listed above): an executable whose code changed, which
+  // Code-only changes lists with its version and size; or another kind of file made again with the same content (a .winmd or .pri file)
+  const kindOf = (c) => (c.new || c.old || {}).kind;
+  const nothingRead = (c) => c.change === 'changed' && !WHOLE.includes(kindOf(c)) &&
+    ![...new Set([...Object.keys((c.old || {}).d || {}), ...Object.keys((c.new || {}).d || {})])].some((part) => partChanged(c, part));
+  const versionOf = (entry) => (entry && entry.info && entry.info.version) || null;
+  const oldNew = (o, n, text) => (o === n ? text(n) : `${text(o)} → ${text(n)}`);
+  await sub('codeonly', 'Code-only changes', Promise.resolve(changes.filter((c) => nothingRead(c) && kindOf(c) === 'pe' && matchesQ(c.path)).map((c) => ({ ...c }))), [changeColumn,
+    { title: 'File', value: (r) => fileName(r.path), html: fileCell, cls: 'name' },
+    { title: 'Version', value: (r) => versionOf(r.new), html: (r) => esc(oldNew(versionOf(r.old), versionOf(r.new), (v) => v || '?')), cls: 'mods' },
+    { title: 'Size', value: (r) => sizeOf(r.new), html: (r) => esc(`${oldNew(sizeOf(r.old), sizeOf(r.new), (s) => (s === null ? '?' : fmt(s)))} bytes`), cls: 'mods' },
+    { title: 'Path', value: (r) => r.path, html: (r) => `<span class="res-path">${esc(r.path)}</span>`, cls: 'sgm' }], undefined,
+  () => '• Files that changed, with the same icons, text, APIs and other resources\n• Their code isn\'t compared');
+
+  // The Changed figure, once the tasks are compared: the changed files, without the task files Windows wrote again (whose task is the
+  // same as compared) and the files made again with the same content (nothingRead, other than executables), which nothing lists
+  taskRows.catch(() => null).then(() => {
+    const figure = box.querySelector('.figures .changed');
+    if (!isCurrent() || !figure) return;
+    figure.innerHTML = `<b>Changed</b> ${fmt(changes.filter((c) => c.change === 'changed' && !sameTask(c) && !(nothingRead(c) && kindOf(c) !== 'pe')).length)}`;
+  });
 
   // Registry keys
   for (const [label, title] of Object.entries(REGISTRY_TITLES)) {
