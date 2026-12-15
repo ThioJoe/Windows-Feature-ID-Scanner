@@ -74,14 +74,17 @@ const lightImage = (kind, hash) => Boolean(imageInfo.light[kind] && imageInfo.li
 // folder names when what's in them is updated: the hash a driver package's folder in the driver store is named with
 // (ntprint.inf_amd64_6fe9a2a3d1e1d2f8), and the version the Windows Security platform's and the servicing stack's folders are named with;
 // without the version a servicing package's manifest is named with (…~amd64~~10.0.28000.3784.mum), which each update that changes the
-// package changes; and without the part of a user's SID that each installation makes at random, which the user's scheduled tasks are
-// named with (OneDrive Reporting Task-S-1-5-21-3232315755-792266115-1101815571-1000), and the ID Edge's updater names its tasks with
+// package changes, and the number the folders of the system apps in SystemApps\SxS are named with (MicrosoftWindows.61869836.InpApp_…),
+// which another build can have another of; and without the part of a user's SID that each installation makes at random, which the
+// user's scheduled tasks are named with (OneDrive Reporting Task-S-1-5-21-3232315755-792266115-1101815571-1000), and the ID Edge's updater
+// names its tasks with
 const userSid = (s) => s.replace(/(s-1-5-21)-\d+-\d+-\d+(?=-\d+)/gi, '$1-*');
 const fileKey = (path) => userSid(path.toLowerCase()
   .replace(/^(windows\\system32\\tasks\\microsoftedgeupdatetask(?:machine|user[^\\{]*?)(?:core|ua))\{[0-9a-f-]+\}$/, '$1')
   .replace(/^(windows\\system32\\driverstore\\filerepository\\[^\\]+?)_[0-9a-f]{16}(?=\\|\.ini$)/, '$1')
   .replace(/^(windows\\system32\\securityhealth|windows\\servicing\\version)\\\d+\.\d+\.\d+\.\d+[^\\]*(?=\\)/, '$1\\*')
-  .replace(/^(windows\\servicing\\packages\\[^\\]+~)\d+(?:\.\d+)+(?=\.mum$)/, '$1*'));
+  .replace(/^(windows\\servicing\\packages\\[^\\]+~)\d+(?:\.\d+)+(?=\.mum$)/, '$1*')
+  .replace(/^(windows\\systemapps\\sxs\\microsoftwindows)\.\d+\./, '$1.*.'));
 // A servicing package manifest's version, in a form that sorts as the version does
 const manifestVersion = (path) => ((path.match(/~(\d+(?:\.\d+)+)\.mum$/i) || [])[1] || '').split('.').map((x) => x.padStart(10, '0')).join('.');
 // (The whole path where another path has the same key already: two versions of a driver package; of a package's manifests, the newest
@@ -269,6 +272,37 @@ const registryCompareForm = (values) => JSON.stringify(Object.entries(values || 
   [k.toLowerCase(), Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? registryPathForm(x) : x)).sort() : typeof v === 'string' ? registryPathForm(v) : v]).sort());
 const registryEqual = (x, y) => registryCompareForm(x) === registryCompareForm(y);
 
+// Scheduled tasks Windows reschedules or turns on and off as it runs, and the fields it changes in them, which a comparison leaves out
+// (the task's lower-case URI, then the fields, wherever they are in it). Seen over 37 comparisons of a build with the one before it:
+// OneSettings' cache refresh repeats at an interval chosen at random for each installation (3 to 4.7 hours; it differed in 32), from
+// its own date or from when Windows was set up (7); the Update Orchestrator reschedules its tasks and turns them on and off (Schedule
+// Scan every 6 or 22 hours, Schedule Work on or off: 15 each), and writes them again with or without a battery setting and a security
+// descriptor (2 each); the Store's install service turns its retry task's triggers on and off (20), one from its own date or from when
+// Windows was set up (4); PushToInstall's registration task switches between two schedules, back and forth from one build to the next
+// (7); .NET's native image tasks for critical work are on while there's some (5); the attestation key's certificate task has a
+// one-time trigger at the time Windows was set up or not (6); and the Maps update task is on in some builds and off in others (5)
+const TASK_STATE = [
+  [/^\\microsoft\\windows\\flighting\\onesettings\\refreshcache$/, ['Repetition/Interval', 'StartBoundary']],
+  [/^\\microsoft\\windows\\updateorchestrator\\/, ['triggers', 'disabled', 'Enabled', 'DisallowStartIfOnBatteries', 'securityDescriptor']],
+  [/^\\microsoft\\windows\\installservice\\smartretry$/, ['Enabled', 'StartBoundary']],
+  [/^\\microsoft\\windows\\pushtoinstall\\registration$/, ['triggers']],
+  [/^\\microsoft\\windows\\\.net framework\\\.net framework ngen v4\.0\.30319( 64)? critical$/, ['disabled', 'Enabled']],
+  [/^\\microsoft\\windows\\certificateservicesclient\\aikcertenrolltask$/, ['triggers']],
+  [/^\\microsoft\\windows\\maps\\mapsupdatetask$/, ['disabled', 'Enabled']],
+];
+// A task's settings that are the Task Scheduler schema's defaults, which Windows writes out when it registers a task again and builds
+// scanned before December 2026 have (the scan leaves out the others)
+const TASK_DEFAULTS = { ExecutionTimeLimit: 'PT72H', 'MaintenanceSettings/Exclusive': 'false' };
+// A task's value as compared: a duration of days, hours, minutes and seconds by its length, and a time with its time zone by the moment
+// it is, which Windows can write another way when it registers a task again (P1D as PT24H or P1DT0H, 2016-01-01T00:00:00Z as
+// 2015-12-31T16:00:00-08:00)
+const taskValueForm = (v) => {
+  const d = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(v);
+  if (d && d.slice(1).some((x) => x !== undefined)) return `${((+(d[1] || 0) * 24 + +(d[2] || 0)) * 60 + +(d[3] || 0)) * 60 + +(d[4] || 0)} s`;
+  const t = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/i.test(v) && new Date(v);
+  return t && !isNaN(t) ? t.toISOString() : v;
+};
+
 // What kind of whole file it is, from where it is: the groups the compare view lists them in
 function fileGroup(path) {
   const p = path.toLowerCase();
@@ -292,11 +326,14 @@ const SELF_UPDATING = ['program files (x86)\\microsoft\\edge', 'program files (x
   'windows\\systemtemp\\', 'program files\\microsoft onedrive\\', 'program files\\microsoft gameinput\\', 'program files\\xboxservice\\', 'windows\\system32\\securityhealth\\'];
 // What Gaming Services and Defender's platform updates put in System32 and the driver store (Gaming Services' are the same files in every
 // build scanned since November 26, of every version, and in none scanned before; MpSigStub.exe is in some builds of a version and not in
-// others, and drivers\wd and the ConfigDefender modules are in 28000.3620 only)
+// others, and drivers\wd and the ConfigDefender modules are in 28000.3620 only); and the scheduled tasks of Edge's updater and OneDrive,
+// which register them again as they update (Edge's with another ID and its updater's version, in 35 of 37 comparisons of a build with
+// the one before it, OneDrive's with a start time chosen at random and its version in the program's path)
 const SELF_UPDATING_FILES = new RegExp([
   /^windows\\(system32|syswow64)\\(game(confighelper|launchhelper|platformservices)\.dll|gamingservicesproxy_\d+\.dll|gamingtcuihelpers\.dll|xgame(runtime\.dll|control\.exe|helper\.exe)|gameinputredist\.dll|syntheticgamepad\.dll)$/,
   /^windows\\system32\\driverstore\\filerepository\\(gameflt|xvdd|synthgpdriver|xboxsyntheticdeviceext|xboxwirelessaccessorydriver)\.inf_/,
-  /^windows\\system32\\(mpsigstub\.exe$|drivers\\wd\\|windowspowershell\\v1\.0\\modules\\configdefender(performance)?\\)/].map((r) => r.source).join('|'));
+  /^windows\\system32\\(mpsigstub\.exe$|drivers\\wd\\|windowspowershell\\v1\.0\\modules\\configdefender(performance)?\\)/,
+  /^windows\\system32\\tasks\\(microsoftedgeupdatetask|onedrive )/].map((r) => r.source).join('|'));
 // Files Windows makes or rewrites as it runs, which differ between any two installations: caches (.NET's native images, the merged
 // resource cache, precompiled INFs, the font and theme caches, the print spooler's driver cabinets and queue folders, compatibility
 // databases named with the time they were made or downloaded as Windows runs), logs and traces, registry hives and databases
@@ -633,17 +670,17 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const fieldText = (v) => (v === undefined || v === null ? null : Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? Object.entries(x).map(([k, y]) => `${k}=${y}`).join(', ') : String(x))).join('\n') : String(v));
   // A field's label (one in a field holding fields: "Setting: ExecutionTimeLimit")
   const fieldLabel = (labels, k) => labels[k] || (k.includes('/') && labels[k.split('/')[0]] ? `${labels[k.split('/')[0]]}: ${k.slice(k.indexOf('/') + 1)}` : k);
-  // The fields of a changed record that differ, by their labels
+  // The fields of a changed record that differ, by their labels (not those its row's same says are the same as compared)
   const changedFields = (r, labels = {}) => {
     if (r.change !== 'changed') return [];
     const o = recordFields(r.old), n = recordFields(r.new);
-    return [...new Set([...Object.keys(o), ...Object.keys(n)])].filter((k) => JSON.stringify(o[k]) !== JSON.stringify(n[k])).map((k) => fieldLabel(labels, k));
+    return [...new Set([...Object.keys(o), ...Object.keys(n)])].filter((k) => JSON.stringify(o[k]) !== JSON.stringify(n[k]) && !(r.same && r.same(k))).map((k) => fieldLabel(labels, k));
   };
   const changedColumn = (labels) => ({ title: 'What changed', value: (r) => changedFields(r, labels).join(', '), cls: 'mods' });
   // A record's details: for a changed one the fields that differ, old and new; for an added or removed one all of them
   const fieldsDetail = (labels = {}, format = {}) => async (r) => {
     const o = recordFields(r.old), n = recordFields(r.new);
-    const keys = [...new Set([...Object.keys(n), ...Object.keys(o)])].filter((k) => r.change !== 'changed' || JSON.stringify(o[k]) !== JSON.stringify(n[k]));
+    const keys = [...new Set([...Object.keys(n), ...Object.keys(o)])].filter((k) => r.change !== 'changed' || (JSON.stringify(o[k]) !== JSON.stringify(n[k]) && !(r.same && r.same(k))));
     const cell = (k, v) => (format[k] && v !== undefined && v !== null ? format[k](v) : textCell(fieldText(v)));
     const rows = keys.map((k) => `<tr><th>${esc(fieldLabel(labels, k))}</th>` +
       (r.change === 'changed' ? `<td>${cell(k, o[k])}</td><td>${cell(k, n[k])}</td>` : `<td>${cell(k, r.change === 'added' ? n[k] : o[k])}</td>`) + '</tr>');
@@ -685,20 +722,39 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     triggers: 'Triggers', securityDescriptor: 'Security descriptor', version: 'Version', source: 'Source', documentation: 'Documentation', settings: 'Setting' };
   // A task as compared: Windows Security's platform updates move its tasks' program into a folder of the new platform's version, so it
   // depends on when the build's VM ran; a task's name (URI) is the same in any letter case; and a user's task has the user's SID, part of
-  // which each installation makes at random
-  const taskForCompare = (t) => JSON.stringify(t, (k, v) => (typeof v !== 'string' ? v : userSid(k === 'uri' ? v.toLowerCase()
-    : v.replace(/C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\[^\\]+\\|C:\\Program Files\\Windows Defender\\/gi, '<Windows Defender>\\'))));
+  // which each installation makes at random. Its triggers are compared, not what's written from them (runs); a setting that's the
+  // schema's default (TASK_DEFAULTS) is the same as none; and its values by what they are (taskValueForm). Left out of the tasks Windows
+  // reschedules or turns on and off as it runs (TASK_STATE): what it changes in them.
+  const taskForCompare = (t) => {
+    const drop = new Set(['runs', ...TASK_STATE.filter(([re]) => re.test((t.uri || '').toLowerCase())).flatMap(([, fields]) => fields)]);
+    const settings = Object.entries(t.settings || {}).filter(([k, v]) => TASK_DEFAULTS[k] !== v);
+    return JSON.stringify({ ...t, settings: settings.length ? Object.fromEntries(settings) : undefined }, (k, v) => (drop.has(k) ? undefined
+      : typeof v !== 'string' ? v : userSid(k === 'uri' ? v.toLowerCase()
+        : taskValueForm(v.replace(/C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\[^\\]+\\|C:\\Program Files\\Windows Defender\\/gi, '<Windows Defender>\\')))));
+  };
+  // For a changed task, which of its fields (by path, as recordFields gives them) are the same as compared, so only the others are
+  // said to have changed
+  const sameTaskFields = (o, n) => {
+    const [fo, fn] = [o, n].map((t) => recordFields(JSON.parse(taskForCompare(t))));
+    return (k) => JSON.stringify(fo[k]) === JSON.stringify(fn[k]);
+  };
+  // (The paths of the changed task files whose task is the same as compared, which the Files subsection leaves out)
+  const sameTasks = new Set();
   const taskRows = Promise.all(changes.filter((c) => partChanged(c, 'task')).map(async (c) => {
     const [o, n] = await loadBoth(c, 'task');
-    if (o && n && taskForCompare(o) === taskForCompare(n)) return [];
-    return [{ change: o && n ? 'changed' : n ? 'added' : 'removed', path: c.path, key: (n || o).uri || c.path, old: o, new: n }];
+    if (o && n && taskForCompare(o) === taskForCompare(n)) {
+      sameTasks.add(c.path);
+      return [];
+    }
+    return [{ change: o && n ? 'changed' : n ? 'added' : 'removed', path: c.path, key: (n || o).uri || c.path, old: o, new: n, same: o && n && sameTaskFields(o, n) }];
   })).then((x) => x.flat().filter((r) => matchesQ(r.key, ...(rec(r).runs || []), ...(rec(r).actions || []), rec(r).runsAs)));
   await sub('tasks', 'Scheduled tasks', taskRows, [changeColumn,
     { title: 'Task', value: (r) => r.key, html: (r) => `<span class="res-path">${breakable(r.key)}</span>${rec(r).disabled ? ' <span class="muted">(disabled)</span>' : ''}`, cls: 'sgm' },
     { title: 'Runs', value: (r) => (rec(r).runs || []).join('; '), html: (r) => textCell((rec(r).runs || []).join('\n') || 'Only when started (no triggers)'), cls: 'sgm' },
     { title: 'Runs as', value: (r) => rec(r).runsAs, cls: 'mods' },
     { title: 'Action', value: (r) => (rec(r).actions || []).join('; '), html: (r) => textCell((rec(r).actions || []).join('\n')), cls: 'sgm' },
-    changedColumn(TASK_FIELDS)], fieldsDetail(TASK_FIELDS));
+    changedColumn(TASK_FIELDS)], fieldsDetail(TASK_FIELDS),
+  () => 'Not compared: the tasks of Edge\'s updater and OneDrive, which they register again as they update; and what Windows changes in some tasks as it runs, so it depends on when the build was scanned (their schedules and whether they\'re on, in OneSettings\' cache refresh, the Update Orchestrator\'s tasks, the Store\'s install retry, PushToInstall\'s registration, .NET\'s native image tasks for critical work, the attestation key\'s certificate task and the Maps update task). A setting that\'s its default counts as not set.');
 
   // App packages' manifests (AppxManifest.xml) of the system apps: their identity, apps, capabilities, extensions and dependencies.
   // manifestChanges: what differs between two versions of a manifest (its 'manifest' parts), as rows of kind and name
@@ -825,7 +881,7 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     if (d.task) {
       const [o, n] = await loadBoth(r, 'task');
       body = o && n && taskForCompare(o) === taskForCompare(n) ? '<p class="muted">The same task in both builds.</p>'
-        : await fieldsDetail(TASK_FIELDS)({ change: r.change, old: o, new: n });
+        : await fieldsDetail(TASK_FIELDS)({ change: r.change, old: o, new: n, same: o && n && sameTaskFields(o, n) });
     } else if (d.manifest) {
       const [o, n] = await loadBoth(r, 'manifest');
       body = detailTable(['Change', 'Kind', 'Name'], manifestChanges(o, n).map((x) => [changeCell(x), esc(x.kind), `<span class="res-path">${breakable(x.name)}</span>`]));
@@ -873,7 +929,9 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     }
     return `<div class="res-detail">${head}${body}<p class="muted">${esc(r.path)}</p></div>`;
   };
-  await sub('files', 'Files', fileRows.then((rows) => rows.filter((r) => sortOf(r) === 'other')), [changeColumn,
+  // (Not a task file whose task is the same as compared: Windows wrote it again)
+  const sameTask = (r) => r.change === 'changed' && partOf(r.old, 'task') && (!partChanged(r, 'task') || sameTasks.has(r.path));
+  await sub('files', 'Files', Promise.all([fileRows, taskRows.catch(() => null)]).then(([rows]) => rows.filter((r) => sortOf(r) === 'other' && !sameTask(r))), [changeColumn,
     { title: 'Kind', value: (r) => r.group, cls: 'mods' },
     { title: 'Path', value: (r) => r.path, html: (r) => `<span class="res-path">${esc(r.path)}</span>`, cls: 'sgm' },
     { title: 'Size', value: (r) => sizeOf(r.new) ?? sizeOf(r.old), html: (r) => (r.change === 'changed' ? `${esc(sizeText(r.old))} → ${esc(sizeText(r.new))}` : esc(sizeText(r.new || r.old))), cls: 'mods' },

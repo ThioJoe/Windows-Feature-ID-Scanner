@@ -2168,13 +2168,14 @@ def flatten_xml(el, out, prefix=''):
             out[prefix + c.tag] = (c.text or '').strip()
     return out
 
-# The Task Scheduler schema's defaults (settingsType, idleSettingsType, triggerBaseType, repetitionType): a value that's the default is
-# left out, as a task's file can have it written out or not
+# The Task Scheduler schema's defaults (settingsType, idleSettingsType, maintenanceSettingsType, triggerBaseType, repetitionType): a
+# value that's the default is left out, as a task's file can have it written out or not
 TASK_DEFAULTS = {'AllowStartOnDemand': 'true', 'MultipleInstancesPolicy': 'IgnoreNew', 'DisallowStartIfOnBatteries': 'true', 'StopIfGoingOnBatteries': 'true',
                  'AllowHardTerminate': 'true', 'StartWhenAvailable': 'false', 'RunOnlyIfNetworkAvailable': 'false', 'WakeToRun': 'false', 'Enabled': 'true',
                  'Hidden': 'false', 'DeleteExpiredTaskAfter': 'PT0S', 'Priority': '7', 'RunOnlyIfIdle': 'false', 'UseUnifiedSchedulingEngine': 'false',
                  'DisallowStartOnRemoteAppSession': 'false', 'IdleSettings/Duration': 'PT10M', 'IdleSettings/WaitTimeout': 'PT1H',
-                 'IdleSettings/StopOnIdleEnd': 'true', 'IdleSettings/RestartOnIdle': 'false'}
+                 'IdleSettings/StopOnIdleEnd': 'true', 'IdleSettings/RestartOnIdle': 'false', 'ExecutionTimeLimit': 'PT72H',
+                 'MaintenanceSettings/Exclusive': 'false'}
 TRIGGER_DEFAULTS = {'Enabled': 'true', 'Repetition/StopAtDurationEnd': 'false'}
 TASK_BOOLEANS = {k for k, v in list(TASK_DEFAULTS.items()) + list(TRIGGER_DEFAULTS.items()) if v in ('true', 'false')} | {'MaintenanceSettings/Exclusive'}
 # The date the files were read on (the scan's), for a trigger's start the PC that was scanned set when Windows was set up on it
