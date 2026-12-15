@@ -299,3 +299,9 @@ audio.res-media { height: 32px; }
 .res-quiet-label { margin-right: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .res-tag { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 12px; white-space: nowrap; }
 .res-quiet[hidden], .res-tag[hidden] { display: none; }
+/* Resource Data's figures under its heading, each a label and its value (resources.js) */
+.res-figures { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin: 8px 0 0; }
+.res-figures b { margin-right: 3px; color: var(--muted); font-weight: 600; }
+.res-figures .changed { color: var(--changed); }
+.res-figures .added { color: var(--added); }
+.res-figures .removed { color: var(--removed); }

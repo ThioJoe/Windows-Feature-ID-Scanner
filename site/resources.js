@@ -390,10 +390,13 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const entryOf = (key) => (index.builds.find((x) => x.key === key) || {}).resources;
   const missing = [a, b].filter((x) => !entryOf(x.key));
   const box = section(out, 'compare:res', 'h2', '', 'Resource Data <span class="count">(icons, UI text, APIs, files and registry)</span>', true);
-  const note = (html) => box.insertAdjacentHTML('beforeend', `<p class="muted">${html}</p>`);
+  // An info icon with a note (text whose lines that start with "• " or "◦ " are bullet points); and a line of figures, each [label, value
+  // (HTML), class], with a note
+  const noteIcon = (text) => (text ? ` <span class="res-note" data-tip="${esc(text)}" aria-label="${esc(text)}" role="img">${INFO_ICON}</span>` : '');
+  const figures = (items, text) => box.insertAdjacentHTML('beforeend', `<p class="res-figures">${items.map(([label, value, cls]) =>
+    `<span${cls ? ` class="${cls}"` : ''}><b>${esc(label)}</b> ${value}</span>`).join('')}${noteIcon(text)}</p>`);
   if (missing.length) {
-    note(missing.map((x) => `${esc(buildLabel(x))} has no resource data yet.`).join(' ') +
-      ' Resource data is what the files of a build hold besides code: icons, UI text, APIs, policies, files and registry keys.');
+    figures([['No resource data yet', missing.map((x) => esc(buildLabel(x))).join(', ')]]);
     return;
   }
   const status = document.createElement('p');
@@ -426,9 +429,10 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const partChanged = (c, part) => partOf(c.old, part) !== partOf(c.new, part);
   const loadBoth = (c, part) => Promise.all([partOf(c.old, part), partOf(c.new, part)].map((h) => (h ? loadPart(h) : null)));
   const matchesQ = (...texts) => !q || texts.some((t) => t !== null && t !== undefined && String(t).toLowerCase().includes(q));
-  note(`${fmt(fa.size)} files read in ${esc(buildLabel(a))}, ${fmt(fb.size)} in ${esc(buildLabel(b))}; ` +
-    `${fmt(changes.filter((c) => c.change === 'changed').length)} changed, ${fmt(changes.filter((c) => c.change === 'added').length)} added, ` +
-    `${fmt(changes.filter((c) => c.change === 'removed').length)} removed. Images and files load from the repository's assets branch.`);
+  const changeCount = (change) => fmt(changes.filter((c) => c.change === change).length);
+  figures([['Files read', `${fmt(fa.size)} → ${fmt(fb.size)}`], ['Changed', changeCount('changed'), 'changed'], ['Added', changeCount('added'), 'added'],
+    ['Removed', changeCount('removed'), 'removed']], ['• Files read: the files the scan reads resource data from (All files lists every file)',
+    '• Changed, added and removed: of those, without what All files leaves out', '• Images and files load from the repository\'s assets branch'].join('\n'));
 
   // One subsection: its rows (a promise) in a table with these columns. Its place is kept in order while all the subsections load
   // at the same time. One with no rows is a tag instead, in a box after the others (quiet), in the same order. Its note (noteText, a
@@ -439,7 +443,6 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   quiet.hidden = true;
   quiet.innerHTML = `<span class="res-quiet-label">${q ? 'No matching changes' : 'No changes'}</span>`;
   box.appendChild(quiet);
-  const noteIcon = (text) => (text ? ` <span class="res-note" data-tip="${esc(text)}" aria-label="${esc(text)}" role="img">${INFO_ICON}</span>` : '');
   // (A subsection's place before the box, and its tag in the box, hidden until it has no rows)
   const place = () => {
     const slot = document.createElement('div'), tag = document.createElement('span');
