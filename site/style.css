@@ -150,10 +150,15 @@ summary.section-head { width: fit-content; list-style: none; cursor: pointer; us
 summary.section-head::-webkit-details-marker { display: none; }
 summary.section-head:hover::before { border-color: var(--fg); }
 details.section details.section > .section-head, details.section > div.section-head { margin-top: 16px; }
+/* A section whose content starts where its heading's text does, as does its subsections' (Super God Mode's and Resource Data's): after the
+   arrow and the gap (22 px, as the arrow's border counts toward its width). --indent is how far in that puts a table's row details. */
+details.section.indented { --indent: 22px; }
+details.section.indented details.section { --indent: 44px; }
+details.section.indented > :not(summary), details.section.indented details.section > :not(summary) { margin-left: 22px; }
 
 /* A section's figures under its heading, each a label and its value (app.js figures); an info icon after a heading's count, in a tag or
    after the figures (noteIcon); and the subsections with nothing to list, as tags in one box after the others (tagBox) */
-.figures { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin: 8px 0 0; padding-left: 22px; }  /* (In line with the heading's text, after its arrow and the gap) */
+.figures { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin: 8px 0 0; }
 .figures b { margin-right: 3px; color: var(--muted); font-weight: 600; }
 .figures .changed { color: var(--changed); }
 .figures .added { color: var(--added); }
@@ -219,8 +224,8 @@ td.last { border-bottom: none; }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover > td { background: var(--panel); }
 tr.detail > td { background: var(--panel); padding: 8px 12px 12px; }
-/* Stays in view while a wide table scrolls sideways (page gutters, borders and cell padding: 58px) */
-.detail-body { position: sticky; left: 12px; max-width: calc(100vw - 58px); }
+/* Stays in view while a wide table scrolls sideways (page gutters, borders and cell padding: 58px, and the section's indent) */
+.detail-body { position: sticky; left: 12px; max-width: calc(100vw - 58px - var(--indent, 0px)); }
 .detail p { margin: 4px 0; }
 .detail a { color: var(--accent); }
 .detail h4 { font-size: 13px; margin: 10px 0 4px; overflow-wrap: anywhere; }
