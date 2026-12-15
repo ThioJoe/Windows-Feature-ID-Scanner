@@ -431,27 +431,53 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     `${fmt(changes.filter((c) => c.change === 'removed').length)} removed. Images and files load from the repository's assets branch.`);
 
   // One subsection: its rows (a promise) in a table with these columns. Its place is kept in order while all the subsections load
-  // at the same time.
+  // at the same time. One with no rows is a tag instead, in a box after the others (quiet), in the same order. Its note (noteText, a
+  // function giving text whose lines that start with "• " or "◦ " are bullet points) is an info icon's, after its count or name.
   const pending = [];
-  const sub = (id, title, rowsPromise, columns, detail, noteHtml) => {
-    const slot = document.createElement('div');
-    box.appendChild(slot);
+  const quiet = document.createElement('div');
+  quiet.className = 'res-quiet';
+  quiet.hidden = true;
+  quiet.innerHTML = `<span class="res-quiet-label">${q ? 'No matching changes' : 'No changes'}</span>`;
+  box.appendChild(quiet);
+  const noteIcon = (text) => (text ? ` <span class="res-note" data-tip="${esc(text)}" aria-label="${esc(text)}" role="img">${INFO_ICON}</span>` : '');
+  // (A subsection's place before the box, and its tag in the box, hidden until it has no rows)
+  const place = () => {
+    const slot = document.createElement('div'), tag = document.createElement('span');
+    tag.className = 'res-tag';
+    tag.hidden = true;
+    box.insertBefore(slot, quiet);
+    quiet.appendChild(tag);
+    return [slot, tag];
+  };
+  const showTag = (slot, tag, title, text) => {
+    slot.remove();
+    tag.innerHTML = esc(title) + noteIcon(text);
+    tag.hidden = false;
+    quiet.hidden = false;
+  };
+  const sub = (id, title, rowsPromise, columns, detail, noteText) => {
+    const [slot, tag] = place();
     pending.push((async () => {
       let rows;
       try {
         rows = await rowsPromise;
       } catch (e) {
+        tag.remove();
         if (isCurrent()) slot.innerHTML = `<p class="muted">${esc(title)}: could not load (${esc(e.message)})</p>`;
         return;
       }
       if (!isCurrent()) return;
+      const text = noteText && noteText();
+      if (!rows.length) {
+        showTag(slot, tag, title, text);
+        return;
+      }
+      tag.remove();
       rows.forEach((r, i) => { r.id = i; });
       const counts = Object.keys(CHANGE_ORDER).map((c) => [c, rows.filter((r) => r.change === c).length]).filter(([, n]) => n)
         .map(([c, n]) => `<span class="${c}">${fmt(n)} ${c}</span>`).join(', ');
-      const sec = section(slot, 'compare:res:' + id, 'h3', '', `${esc(title)} <span class="count">${counts || '0'}</span>`, rows.length > 0);
-      const extra = noteHtml && noteHtml();
-      if (extra) (rows.length ? sec : slot).insertAdjacentHTML('beforeend', `<p class="muted">${extra}</p>`);
-      if (rows.length) renderTable(sec, rows, columns, undefined, detail);
+      const sec = section(slot, 'compare:res:' + id, 'h3', '', `${esc(title)} <span class="count">${counts}</span>${noteIcon(text)}`);
+      renderTable(sec, rows, columns, undefined, detail);
     })());
   };
 
@@ -481,13 +507,14 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     const count = (rows) => `${fmt(rows.length)} ${kind === 'icons' ? 'icon' : 'cursor'}${rows.length === 1 ? '' : 's'}`;
     const files = (rows) => {
       const names = [...new Set(rows.map((r) => fileName(r.path)))].sort();
-      return esc(names.slice(0, 5).join(', ')) + (names.length > 5 ? ` and ${fmt(names.length - 5)} more files` : '');
+      return names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${fmt(names.length - 5)} more files` : '');
     };
     const { placeholder: p, samePixels: s } = leftOut[kind];
-    return [p.length ? `Not counted: ${count(p)} whose only image is a 1×1 placeholder (in ${files(p)}). Programs built from Chromium's code ` +
-        "keep a 1×1 image in the places of the icons they don't use, since Windows refers to an icon by its position in the file." : '',
-      s.length ? `Not counted: ${count(s)} whose images have the same pixels as before, only stored in PNG files compressed differently (in ${files(s)}).` : '']
-      .filter(Boolean).join('<br>');
+    if (!p.length && !s.length) return '';
+    return ['Not counted:',
+      ...(p.length ? [`• ${count(p)} whose only image is a 1×1 placeholder`, `◦ In ${files(p)}`,
+        '◦ Programs built from Chromium\'s code keep one in place of each icon they don\'t use'] : []),
+      ...(s.length ? [`• ${count(s)} with the same pixels as before, only stored in PNG files compressed differently`, `◦ In ${files(s)}`] : [])].join('\n');
   };
   // The variations (an image of one size and bit depth) the change is in: all of an added or removed icon's, those of a changed icon
   // that were added, removed or changed (not those whose files differ but whose pixels are the same)
@@ -548,8 +575,8 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const sameImagesNote = () => {
     if (!sameImages.length) return '';
     const names = [...new Set(sameImages.map((r) => fileName(r.path)))].sort();
-    return `Not counted: ${fmt(sameImages.length)} image${sameImages.length === 1 ? '' : 's'} with the same pixels as before, only stored in a file compressed ` +
-      `differently (in ${esc(names.slice(0, 5).join(', '))}${names.length > 5 ? ` and ${fmt(names.length - 5)} more files` : ''}).`;
+    return ['Not counted:', `• ${fmt(sameImages.length)} image${sameImages.length === 1 ? '' : 's'} with the same pixels as before, only stored in a file compressed differently`,
+      `◦ In ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` and ${fmt(names.length - 5)} more files` : ''}`].join('\n');
   };
   await sub('bitmaps', 'Bitmaps and images in executables and .pri files', imageRows, [changeColumn,
     { title: 'File', value: (r) => fileName(r.path), html: fileCell, cls: 'name' },
@@ -612,8 +639,8 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     { title: 'File', value: (r) => fileName(r.path), html: fileCell, cls: 'name' },
     { title: 'Page', value: (r) => r.key, html: (r) => breakable(r.key), cls: 'id wrap' },
     { title: 'Strings gained (+) and lost (−)', value: (r) => [...r.gained, ...r.lost].join('\n'), html: stringsCell, cls: 'sgm' }], undefined,
-  () => (recompiled.length ? `Not counted: ${fmt(recompiled.length)} page${recompiled.length === 1 ? '' : 's'} compiled again from the same XAML ` +
-    '(by the hash of the XAML its header has).' : ''));
+  () => (recompiled.length ? ['Not counted:',
+    `• ${fmt(recompiled.length)} page${recompiled.length === 1 ? '' : 's'} compiled again from the same XAML (the same hash of it in the header)`].join('\n') : ''));
 
   // APIs: exported functions, and WinRT types and their members
   const apiRows = Promise.all(changes.filter((c) => partChanged(c, 'exports') || partChanged(c, 'types')).map(async (c) => {
@@ -732,7 +759,7 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     { title: 'Module', value: (r) => r.module, cls: 'name' },
     { title: 'Command', value: (r) => r.name, cls: 'name wide' },
     { title: 'Kind', value: (r) => r.kind, cls: 'mods' }], undefined,
-  () => 'Of a module whose cmdlets are in a .NET assembly, only the cmdlets its manifest names are listed.');
+  () => 'Modules whose cmdlets are in a .NET assembly:\n• Only the cmdlets their manifest names are listed');
 
   // Scheduled tasks: what each runs, when, and as whom
   const TASK_FIELDS = { uri: 'Task', runs: 'Runs', runsAs: 'Runs as', actions: 'Actions', description: 'Description', author: 'Author', disabled: 'Disabled',
@@ -771,7 +798,10 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     { title: 'Runs as', value: (r) => rec(r).runsAs, cls: 'mods' },
     { title: 'Action', value: (r) => (rec(r).actions || []).join('; '), html: (r) => textCell((rec(r).actions || []).join('\n')), cls: 'sgm' },
     changedColumn(TASK_FIELDS)], fieldsDetail(TASK_FIELDS),
-  () => 'Not compared: the tasks of Edge\'s updater and OneDrive, which they register again as they update; and what Windows changes in some tasks as it runs, so it depends on when the build was scanned (their schedules and whether they\'re on, in OneSettings\' cache refresh, the Update Orchestrator\'s tasks, the Store\'s install retry, PushToInstall\'s registration, .NET\'s native image tasks for critical work, the attestation key\'s certificate task and the Maps update task). A setting that\'s its default counts as not set.');
+  () => ['Not compared:', '• Edge updater\'s and OneDrive\'s tasks (registered again when they update)',
+    '• Schedules and on/off states Windows changes as it runs, in:', '◦ OneSettings\\RefreshCache', '◦ UpdateOrchestrator\\*', '◦ InstallService\\SmartRetry',
+    '◦ PushToInstall\\Registration', '◦ .NET Framework\\.NET Framework NGEN v4.0.30319 (64) Critical', '◦ CertificateServicesClient\\AikCertEnrollTask', '◦ Maps\\MapsUpdateTask',
+    'Counted as not set:', '• Settings that have their default value'].join('\n'));
 
   // App packages' manifests (AppxManifest.xml) of the system apps: their identity, apps, capabilities, extensions and dependencies.
   // manifestChanges: what differs between two versions of a manifest (its 'manifest' parts), as rows of kind and name
@@ -969,7 +999,15 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
 
   // Every file of the two builds (also those the scan doesn't read): which were added and removed
   if (!isCurrent()) return;
-  const allSec = section(box, 'compare:res:all', 'h3', '', 'All files added and removed <span class="count">(loading)</span>', true);
+  const allNote = ['Not counted:', '• Apps that update themselves (what they have depends on when the build was scanned):',
+    '◦ Edge, Copilot, OneDrive, Gaming Services', '◦ Store apps in Program Files\\WindowsApps', '◦ Windows Security and Defender platform',
+    '• What Windows makes as it runs:', '◦ Caches, such as .NET\'s native images (Windows\\assembly), Windows\\rescache, precompiled INFs', '◦ Logs and traces',
+    '◦ Registry hives and databases, such as Windows\\appcompat\'s', '◦ Records of installed updates: package catalogs (also in CatRoot), servicing sessions, manifests of packages named for an update',
+    '• Copies of system apps\' files in Windows\\SystemApps\\Shared, where the build has the same file at another path',
+    'Matched without the version, hash or number in their names:', '• Servicing packages\' manifests', '• Driver store folders', '• The servicing stack\'s folder',
+    '• System apps\' folders in Windows\\SystemApps\\SxS'].join('\n');
+  const [allSlot, allTag] = place();
+  const allSec = section(allSlot, 'compare:res:all', 'h3', '', `All files added and removed <span class="count">(loading)</span>${noteIcon(allNote)}`, true);
   try {
     const [la, lb] = await Promise.all([loadFileList(a.key), loadFileList(b.key)]);
     if (!isCurrent()) return;
@@ -980,16 +1018,19 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
     let changed = 0;
     for (const [k, f] of lb) if (la.has(k) && !sameHash(la.get(k).hash, f.hash) && !notCompared(k) && !packageManifest(k) && !copyB(k, f.hash)) changed++;
     const shown = rows.filter((r) => matchesQ(r.path));
-    shown.forEach((r, i) => { r.id = i; });
-    allSec.querySelector('.count').innerHTML = `<span class="added">${fmt(shown.filter((r) => r.change === 'added').length)} added</span>, ` +
-      `<span class="removed">${fmt(shown.filter((r) => r.change === 'removed').length)} removed</span> (and ${fmt(changed)} changed)`;
-    allSec.insertAdjacentHTML('beforeend', '<p class="muted">Not counted: the apps that update themselves (Edge, Copilot, the Store\'s apps in Program Files\\WindowsApps, OneDrive and Gaming Services) and the Windows Security and Defender platform, so what they have depends on when the build was scanned; ' +
-      'what Windows makes as it runs: caches (.NET\'s native images in Windows\\assembly, Windows\\rescache, precompiled INFs), logs and traces, registry hives and databases (such as Windows\\appcompat\'s), and the records of which updates were installed (package catalogs, also in CatRoot, servicing sessions, and the manifests of packages named for an update); ' +
-      'and the copies of the system apps\' files in Windows\\SystemApps\\Shared, whose folders are named with a hash that changes when the file does, where the build has the same file at another path. A servicing package\'s manifest is matched by the package\'s name, without its version.</p>');
-    renderTable(allSec, shown, [changeColumn,
-      { title: 'Path', value: (r) => r.path, html: (r) => `<span class="res-path">${esc(r.path)}</span>`, cls: 'sgm' },
-      { title: 'Size', value: (r) => (r.size === '' ? null : Number(r.size)), html: (r) => (r.size === '' ? '' : fmt(r.size)), cls: 'mods' }]);
+    if (!shown.length) {
+      showTag(allSlot, allTag, 'All files added and removed', `${fmt(changed)} changed, none added or removed\n${allNote}`);
+    } else {
+      allTag.remove();
+      shown.forEach((r, i) => { r.id = i; });
+      allSec.querySelector('.count').innerHTML = `<span class="added">${fmt(shown.filter((r) => r.change === 'added').length)} added</span>, ` +
+        `<span class="removed">${fmt(shown.filter((r) => r.change === 'removed').length)} removed</span> (and ${fmt(changed)} changed)`;
+      renderTable(allSec, shown, [changeColumn,
+        { title: 'Path', value: (r) => r.path, html: (r) => `<span class="res-path">${esc(r.path)}</span>`, cls: 'sgm' },
+        { title: 'Size', value: (r) => (r.size === '' ? null : Number(r.size)), html: (r) => (r.size === '' ? '' : fmt(r.size)), cls: 'mods' }]);
+    }
   } catch (e) {
+    allTag.remove();
     allSec.querySelector('.count').textContent = '(could not load: ' + e.message + ')';
   }
   await Promise.all(pending);

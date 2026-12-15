@@ -975,8 +975,8 @@ async function copyIds(button) {
 
 // An info icon's note (its data-tip): shown while the pointer is over the icon or the note, and from a click or tap on the icon until the
 // next one elsewhere. (A title attribute's tooltip only shows on hover, hides when the pointer moves or clicks, and never shows on a touch
-// screen.) A line that starts with "• " is a bullet point. A hover shows it after a moment, so moving across a column of icons doesn't
-// flash each one's note.
+// screen.) A line that starts with "• " is a bullet point, one with "◦ " a point under the one before it, and one that ends with a colon a
+// heading. A hover shows it after a moment, so moving across a column of icons doesn't flash each one's note.
 const tip = { el: null, target: null, pinned: false, timer: 0, pending: null, showTimer: 0 };
 
 function showTip(target, pinned) {
@@ -994,7 +994,8 @@ function showTip(target, pinned) {
   tip.target = target;
   tip.pinned = pinned;
   tip.el.classList.toggle('tip-path', 'tipPath' in target.dataset);
-  tip.el.innerHTML = target.dataset.tip.split('\n').map((line) => `<div${line.startsWith('• ') ? ' class="tip-bullet"' : ''}>${esc(line)}</div>`).join('');
+  const lineClass = (line) => (line.startsWith('• ') ? 'tip-bullet' : line.startsWith('◦ ') ? 'tip-bullet tip-sub' : line.endsWith(':') && !('tipPath' in target.dataset) ? 'tip-head' : '');
+  tip.el.innerHTML = target.dataset.tip.split('\n').map((line) => `<div${lineClass(line) ? ` class="${lineClass(line)}"` : ''}>${esc(line)}</div>`).join('');
   // Below the icon, or above it where there's no room below, and within the window (measured from the corner, at its full width)
   tip.el.style.left = tip.el.style.top = '0px';
   tip.el.hidden = false;
@@ -1635,6 +1636,7 @@ async function init() {
     const t = e.target.closest('[data-tip]');
     if (!t) return;
     e.stopPropagation();
+    if (t.closest('summary')) e.preventDefault();  // (Not opening or closing the section whose heading it's in)
     if (t === tip.target && tip.pinned) hideTip();
     else showTip(t, true);
   }, true);

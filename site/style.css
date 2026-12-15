@@ -186,6 +186,11 @@ td.mods, td.store, td.seen { color: var(--muted); font-size: 12px; }
 .tip.tip-path { max-width: min(720px, calc(100vw - 16px)); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
 .tip-bullet { padding-left: .9em; text-indent: -.9em; }
 .tip-bullet + .tip-bullet { margin-top: 4px; }
+.tip-sub { margin-left: .9em; }
+.tip-bullet + .tip-sub { margin-top: 1px; }
+.tip-head { font-weight: 600; }
+.tip > div + .tip-head { margin-top: 8px; }
+.tip-head + .tip-bullet { margin-top: 2px; }
 td a { color: var(--accent); }
 td.last { border-bottom: none; }
 .unnamed { color: var(--muted); font-style: italic; }
@@ -285,3 +290,12 @@ td.res-cell { white-space: nowrap; }
 .res-fields td { vertical-align: top; padding: 3px 10px 3px 0; font-size: 12px; }
 .res-media { max-width: 260px; max-height: 160px; vertical-align: middle; }
 audio.res-media { height: 32px; }
+/* A subsection's info icon, after its count or in its tag (resources.js); the subsections with nothing listed, as tags in one box after
+   the others */
+.res-note { margin: 0 -2px 0 2px; padding: 2px; color: var(--muted); font-weight: normal; cursor: help; }
+.res-note svg { width: 1.1em; height: 1.1em; vertical-align: -0.2em; }
+.res-note:hover { color: var(--fg); }
+.res-quiet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 16px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.res-quiet-label { margin-right: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.res-tag { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.res-quiet[hidden], .res-tag[hidden] { display: none; }
