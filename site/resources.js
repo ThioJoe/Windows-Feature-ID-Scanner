@@ -238,13 +238,24 @@ const registryText = (values) => Object.entries(values || {}).map(([k, v]) => `$
 // the value's name): in services, network bindings, times and counters, IDs made for the machine and performance counter numbers;
 // whether an ETW provider was ever enabled; the WNF state names of MDM/CSP policies, and the processor and graphics power settings
 // Windows registers as MDM/CSP knobs for the hardware it finds (which differ between the runners builds were scanned on). These are
-// the ones seen to differ between builds.
+// the ones seen to differ between builds. Also left out of services, as they depend on the VM and when it ran (each seen to go back
+// and forth between the builds of a version): a random RPC endpoint, TCP/IP's health data, PushToInstall's last run date, a counter,
+// BITS's start type and the filter manager's settings from OneSettings; the keys the runner's processor's power management driver
+// (AmdPPM or intelppm) makes when it starts; what RasMan changes when it installs the WAN miniports the first time it starts (its
+// dependencies, wanarp's start, the miniports' NDIS versions); the keyboard's layer drivers and whether the network adapter is a boot
+// device, which depend on how the VM was installed; the services of the apps that update themselves (Gaming Services, Copilot) and of
+// the Defender platform's updates, and what those write in KslD
 const REGISTRY_STATE = {
   services: new RegExp([/^[^\\]+\\(Linkage|State|SQMState|SecureTimeLimits|Epoch2?)\\/,
     /^[^\\]+\\Performance\\(First Counter|Last Counter|First Help|Last Help|Object List)$/,
     /^(CLFS\\Authentication\\Key|W32Time\\Config\\LastKnownGoodTime|TPM\\OsBootCount|TPM\\(WMI|ProvisionInfo)\\.*|rdyboost\\(Diagnostics|AttachState)\\.*)$/,
     /^(rdyboost\\Parameters\\(ReadyBootVolumeUniqueId|LastBootPlanUserTime|BootPlan|EffectivePends)|spaceport\\Parameters\\(ControlId|PrimordialId))$/,
-    /^(LanmanServer\\Parameters\\Guid|Tcpip6\\Parameters\\Dhcpv6DUID|HyperVideo\\Video\\VideoID|srvnet\\Parameters\\MajorSequence)$/].map((r) => r.source).join('|'), 'i'),
+    /^(LanmanServer\\Parameters\\Guid|Tcpip6\\Parameters\\Dhcpv6DUID|HyperVideo\\Video\\VideoID|srvnet\\Parameters\\MajorSequence)$/,
+    /^(pla\\Configuration\\(RPCEndPoint)?|Tcpip\\Parameters\\Health|PushToInstall\\Parameters\\LastAppUpdateRecoveryRunDate|dcsvc\\Parameters\\IdleTimerCount|BITS\\Start)$/,
+    /^(FltMgr\\OneSettings|AmdPPM\\(Parameters|SharedState)|intelppm\\(Parameters|SharedState))\\/,
+    /^(RasMan\\(DependOnService|Parameters\\MiniportsInstalled)|wanarp\\Start|i8042prt\\Parameters\\LayerDriver (JPN|KOR)|netvsc\\BootFlags|KslD\\(DeviceNameTdt|Silo|Version))$/,
+    /^(NdisWan|ndiswanlegacy|ndproxy|PptpMiniport|RasAgileVpn|Rasl2tp|RasPppoe|RasSstp|tunnel|wanarp|wanarpv6)\\(Driver|Ndis)M(aj|in)orVersion$/,
+    /^(GamingServices|GamingServicesNet|gameflt|Xvdd|GameInputRedistService|XboxService|MicrosoftCopilotElevationService|MDCoreSvc|WdAiNisDrv)\\/].map((r) => r.source).join('|'), 'i'),
   etwProviders: /^[^\\]+\\Enabled$/i,
   policyManager: /^knobs\\Power\/Policy\/Settings\/|\\wnfStateName\d*$/i,
 };
@@ -261,12 +272,18 @@ function registryForCompare(label, flat) {
   return out;
 }
 // Two keys' values are the same if they differ only in what changes with an update of a driver package, the Windows Security platform
-// or Edge (the folder names in their paths, as fileKey()), in letter case, in how a path under the Windows folder is written, or in the
-// order of a list
+// or Edge (the folder names in their paths, as fileKey()), Copilot, OneDrive or an app from the Store (its package's version and
+// architecture), or the Defender platform (which moves its programs from Program Files to a folder of its version, and its drivers into
+// drivers\wd), in which of the Windows App Runtime's packages (the Store's or Windows' own, in SystemApps) registered it last, in letter
+// case, in how a path under the Windows folder is written, or in the order of a list
 const registryPathForm = (s) => s.toLowerCase()
   .replace(/(\\driverstore\\filerepository\\[^\\]+?)_[0-9a-f]{16}(?=\\)/g, '$1')
   .replace(/(\\securityhealth)\\\d+\.\d+\.\d+\.\d+[^\\]*(?=\\)/g, '$1\\*')
-  .replace(/(\\microsoft\\edge[a-z]*\\application)\\\d+\.\d+\.\d+\.\d+(?=\\)/g, '$1\\*')
+  .replace(/(\\microsoft\\(?:edge[a-z]*|copilot)\\application|\\microsoft onedrive)\\\d+\.\d+\.\d+\.\d+(?=\\)/g, '$1\\*')
+  .replace(/_\d+(?:\.\d+)+_(?:x64|x86|arm64|arm|neutral)__/g, '__')
+  .replace(/(?:[a-z]:\\windows\\systemapps|[a-z]:\\program files\\windowsapps)\\microsoft\.windowsappruntime[^\\]*\\/g, '<windows app runtime>\\')
+  .replace(/(?:%programfiles%|[a-z]:\\program files|\\device\\harddiskvolume\d+\\program files)\\windows defender\\|(?:%programdata%|[a-z]:\\programdata|\\device\\harddiskvolume\d+\\programdata)\\microsoft\\windows defender\\platform\\[^\\]+\\/g, '<windows defender>\\')
+  .replace(/\\drivers\\wd\\/g, '\\drivers\\')
   .replace(/^\\systemroot\\/, '');
 const registryCompareForm = (values) => JSON.stringify(Object.entries(values || {}).map(([k, v]) =>
   [k.toLowerCase(), Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? registryPathForm(x) : x)).sort() : typeof v === 'string' ? registryPathForm(v) : v]).sort());
