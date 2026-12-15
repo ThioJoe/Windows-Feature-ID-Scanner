@@ -390,6 +390,7 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const entryOf = (key) => (index.builds.find((x) => x.key === key) || {}).resources;
   const missing = [a, b].filter((x) => !entryOf(x.key));
   const box = section(out, 'compare:res', 'h2', '', 'Resource Data <span class="count">(icons, UI text, APIs, files and registry)</span>', true);
+  box.classList.add('indented');
   if (missing.length) {
     figures(box, [['No resource data yet', missing.map((x) => esc(buildLabel(x))).join(', ')]]);
     return;

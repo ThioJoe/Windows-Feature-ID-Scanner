@@ -1263,6 +1263,7 @@ async function renderSgmCompare(out, a, b, q, isCurrent) {
   }
   if (!isCurrent()) return;
   const box = section(out, 'compare:sgm', 'h2', '', 'Super God Mode Analysis');
+  box.classList.add('indented');
   // (The builds without statistics: scanned before they were collected, or Super God Mode failed on them)
   const failed = missing.filter((x) => sgmIndex[x.key] && sgmIndex[x.key].error), before = missing.filter((x) => !failed.includes(x));
   if (before.length) figures(box, [['No Super God Mode statistics', before.map((x) => esc(buildLabel(x))).join(', ')]], '• Scanned before they were collected');
