@@ -390,13 +390,8 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const entryOf = (key) => (index.builds.find((x) => x.key === key) || {}).resources;
   const missing = [a, b].filter((x) => !entryOf(x.key));
   const box = section(out, 'compare:res', 'h2', '', 'Resource Data <span class="count">(icons, UI text, APIs, files and registry)</span>', true);
-  // An info icon with a note (text whose lines that start with "• " or "◦ " are bullet points); and a line of figures, each [label, value
-  // (HTML), class], with a note
-  const noteIcon = (text) => (text ? ` <span class="res-note" data-tip="${esc(text)}" aria-label="${esc(text)}" role="img">${INFO_ICON}</span>` : '');
-  const figures = (items, text) => box.insertAdjacentHTML('beforeend', `<p class="res-figures">${items.map(([label, value, cls]) =>
-    `<span${cls ? ` class="${cls}"` : ''}><b>${esc(label)}</b> ${value}</span>`).join('')}${noteIcon(text)}</p>`);
   if (missing.length) {
-    figures([['No resource data yet', missing.map((x) => esc(buildLabel(x))).join(', ')]]);
+    figures(box, [['No resource data yet', missing.map((x) => esc(buildLabel(x))).join(', ')]]);
     return;
   }
   const status = document.createElement('p');
@@ -430,7 +425,7 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   const loadBoth = (c, part) => Promise.all([partOf(c.old, part), partOf(c.new, part)].map((h) => (h ? loadPart(h) : null)));
   const matchesQ = (...texts) => !q || texts.some((t) => t !== null && t !== undefined && String(t).toLowerCase().includes(q));
   const changeCount = (change) => fmt(changes.filter((c) => c.change === change).length);
-  figures([['Files read', `${fmt(fa.size)} → ${fmt(fb.size)}`], ['Changed', changeCount('changed'), 'changed'], ['Added', changeCount('added'), 'added'],
+  figures(box, [['Files read', `${fmt(fa.size)} → ${fmt(fb.size)}`], ['Changed', changeCount('changed'), 'changed'], ['Added', changeCount('added'), 'added'],
     ['Removed', changeCount('removed'), 'removed']], ['• Files read: the files the scan reads resource data from (All files lists every file)',
     '• Changed, added and removed: of those, without what All files leaves out', '• Images and files load from the repository\'s assets branch'].join('\n'));
 
@@ -438,25 +433,16 @@ async function renderResourcesCompare(out, a, b, q, isCurrent) {
   // at the same time. One with no rows is a tag instead, in a box after the others (quiet), in the same order. Its note (noteText, a
   // function giving text whose lines that start with "• " or "◦ " are bullet points) is an info icon's, after its count or name.
   const pending = [];
-  const quiet = document.createElement('div');
-  quiet.className = 'res-quiet';
-  quiet.hidden = true;
-  quiet.innerHTML = `<span class="res-quiet-label">${q ? 'No matching changes' : 'No changes'}</span>`;
-  box.appendChild(quiet);
+  const quiet = tagBox(box, q ? 'No matching changes' : 'No changes');
   // (A subsection's place before the box, and its tag in the box, hidden until it has no rows)
   const place = () => {
-    const slot = document.createElement('div'), tag = document.createElement('span');
-    tag.className = 'res-tag';
-    tag.hidden = true;
-    box.insertBefore(slot, quiet);
-    quiet.appendChild(tag);
-    return [slot, tag];
+    const slot = document.createElement('div');
+    box.insertBefore(slot, quiet.el);
+    return [slot, quiet.add()];
   };
   const showTag = (slot, tag, title, text) => {
     slot.remove();
-    tag.innerHTML = esc(title) + noteIcon(text);
-    tag.hidden = false;
-    quiet.hidden = false;
+    tag.show(esc(title), text);
   };
   const sub = (id, title, rowsPromise, columns, detail, noteText) => {
     const [slot, tag] = place();

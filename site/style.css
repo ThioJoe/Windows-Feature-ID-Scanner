@@ -151,6 +151,21 @@ summary.section-head::-webkit-details-marker { display: none; }
 summary.section-head:hover::before { border-color: var(--fg); }
 details.section details.section > .section-head, details.section > div.section-head { margin-top: 16px; }
 
+/* A section's figures under its heading, each a label and its value (app.js figures); an info icon after a heading's count, in a tag or
+   after the figures (noteIcon); and the subsections with nothing to list, as tags in one box after the others (tagBox) */
+.figures { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin: 8px 0 0; }
+.figures b { margin-right: 3px; color: var(--muted); font-weight: 600; }
+.figures .changed { color: var(--changed); }
+.figures .added { color: var(--added); }
+.figures .removed { color: var(--removed); }
+.note-icon { margin: 0 -2px 0 2px; padding: 2px; color: var(--muted); font-weight: normal; cursor: help; }
+.note-icon svg { width: 1.1em; height: 1.1em; vertical-align: -0.2em; }
+.note-icon:hover { color: var(--fg); }
+.tag-box { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 16px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.tag-box-label { margin-right: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.tag-box .tag { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.tag-box[hidden], .tag-box .tag[hidden] { display: none; }
+
 /* Super God Mode differences */
 .chg { padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font-size: 11px; text-transform: capitalize; white-space: nowrap; }
 .chg.added { color: var(--added); }
@@ -290,18 +305,3 @@ td.res-cell { white-space: nowrap; }
 .res-fields td { vertical-align: top; padding: 3px 10px 3px 0; font-size: 12px; }
 .res-media { max-width: 260px; max-height: 160px; vertical-align: middle; }
 audio.res-media { height: 32px; }
-/* A subsection's info icon, after its count or in its tag (resources.js); the subsections with nothing listed, as tags in one box after
-   the others */
-.res-note { margin: 0 -2px 0 2px; padding: 2px; color: var(--muted); font-weight: normal; cursor: help; }
-.res-note svg { width: 1.1em; height: 1.1em; vertical-align: -0.2em; }
-.res-note:hover { color: var(--fg); }
-.res-quiet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 16px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
-.res-quiet-label { margin-right: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
-.res-tag { display: inline-flex; align-items: center; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-size: 12px; white-space: nowrap; }
-.res-quiet[hidden], .res-tag[hidden] { display: none; }
-/* Resource Data's figures under its heading, each a label and its value (resources.js) */
-.res-figures { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; margin: 8px 0 0; }
-.res-figures b { margin-right: 3px; color: var(--muted); font-weight: 600; }
-.res-figures .changed { color: var(--changed); }
-.res-figures .added { color: var(--added); }
-.res-figures .removed { color: var(--removed); }
